@@ -1,6 +1,7 @@
 # pyrefly: ignore [missing-import]
+from app.routes.account_settings import visible
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.deps import get_db
 from app import models, schemas
@@ -8,6 +9,10 @@ from app.routes.company_assessments import (
     _owned_assessment,
     _owned_assignment,
     company_scoped,
+)
+from app.services.assessment_snapshot import (
+    snapshot_assessment,
+    snapshot_sections,
 )
 
 router = APIRouter(
@@ -50,6 +55,8 @@ def _correct(
         return None
     if question.question_type == models.AssessmentQuestionTypeEnum.mcq:
         return bool(answer.is_correct)
+    if question.question_type == "interview":
+        return None
     return (answer.status or "error") == "passed"
 
 
@@ -76,11 +83,26 @@ def _earned(
 # ---------------------------------------------------------------------------
 
 def _paper(
-    db: Session, assessment_id: int
-) -> list[tuple[models.AssessmentSection, list[models.AssessmentQuestion]]]:
+    db: Session,
+    assessment_id: int,
+    assignment: models.AssessmentAssignment | None = None,
+):
     """The scored paper: ordered sections, each with its questions in their
     configured order. Only sections holding at least one question participate
-    in scoring (HR / interview sections have no question bank yet)."""
+    in scoring (HR / interview sections have no question bank yet).
+
+    An assignment with a snapshot is scored from its frozen paper, so later
+    question-bank edits can never change that candidate's result. Legacy
+    assignments without a snapshot keep scoring from the live bank.
+    """
+    if assignment is not None and assignment.paper_snapshot:
+        snapshot_paper = snapshot_sections(assignment.paper_snapshot) or []
+        return [
+            (section, list(section.questions))
+            for section in snapshot_paper
+            if section.questions
+        ]
+
     sections = (
         db.query(models.AssessmentSection)
         .filter(models.AssessmentSection.assessment_id == assessment_id)
@@ -137,7 +159,11 @@ def _question_result(
     earned = _earned(question, answer)
     maximum = _marks(question)
     coding = question.question_type == models.AssessmentQuestionTypeEnum.coding
+    method = None
+    if question.question_type == "interview" and answer and isinstance(answer.results, dict):
+        method = answer.results.get("evaluation", {}).get("notice")
     return schemas.AssessmentQuestionResultOut(
+        evaluation_method=method,
         question_id=question.id,
         section_id=section.id,
         section_type=section.section_type,
@@ -197,7 +223,7 @@ def _result_out(
     answers: dict[int, models.AssessmentAnswer],
     include_questions: bool = False,
 ) -> schemas.AssessmentResultOut | schemas.AssessmentResultDetailOut:
-    paper = _paper(db, assessment.id)
+    paper = _paper(db, assessment.id, assignment)
     total_questions = sum(len(questions) for _, questions in paper)
     section_results: list[schemas.AssessmentSectionResultOut] = []
     questions_out: list[schemas.AssessmentQuestionResultOut] = []
@@ -218,13 +244,38 @@ def _result_out(
             )
 
     candidate = assignment.candidate
+    paper_assessment = snapshot_assessment(assignment.paper_snapshot) or assessment
+    summary = None
+    if assignment.status == "submitted" and maximum_score:
+        findings = []
+        met = 0
+        for (section, _), result in zip(paper, section_results):
+            config = section.settings or {}
+            target = config.get("target_percent", 70)
+            if type(target) is not int or not 1 <= target <= 100:
+                target = 70
+            ok = result.percentage >= target
+            met += int(ok)
+            label = config.get("requirement") or section.title
+            findings.append(f"{label} (target {target}%): " + ("strength" if ok else "needs review"))
+        band = "Stronger" if met == len(findings) else "Mixed" if met else "Limited"
+        summary = (f"{band} indicative selection outlook. {met} of {len(findings)} section targets met. "
+                   + ". ".join(findings) +
+                   ". Based only on assessed requirements, not a hiring probability. Review evidence manually.")
+    delivery = (assignment.paper_snapshot or {}).get("delivery_v1")
+    if delivery and assignment.status == "submitted":
+        stop = delivery["stop"] or "time limit"
+        summary = (f"Experimental adaptive assessment · {answered_questions} answered of "
+                   f"{total_questions} delivered · {stop}. Raw marks cover delivered items only. "
+                   "Difficulty varies across candidates. Review responses individually.")
     base = schemas.AssessmentResultOut(
+        evaluation_summary=summary,
         assignment_id=assignment.id,
         assessment_id=assessment.id,
-        assessment_title=assessment.title,
+        assessment_title=paper_assessment.title,
         candidate_id=candidate.id,
         candidate_name=candidate.name,
-        candidate_email=candidate.email,
+        candidate_email=candidate.email if visible(candidate) else None,
         status=assignment.status,
         assigned_at=assignment.assigned_at,
         started_at=assignment.started_at,
@@ -267,9 +318,11 @@ def list_results(
     assessment = _owned_assessment(db, current_user, assessment_id)
     assignments = (
         db.query(models.AssessmentAssignment)
+        .options(joinedload(models.AssessmentAssignment.candidate))
         .filter(models.AssessmentAssignment.assessment_id == assessment.id)
         .order_by(models.AssessmentAssignment.id)
-        .all()
+        # Bound memory when each assignment contains a large immutable bank.
+        .yield_per(16)
     )
     answers_by_assignment = _answers_index(db, assessment.id)
     return [

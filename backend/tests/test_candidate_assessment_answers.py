@@ -374,15 +374,17 @@ def test_coding_answers_run_through_docker_executor(db, fake_executor):
     assert time_limit == 7
 
     assert out.question_type == models.AssessmentQuestionTypeEnum.coding
-    assert out.status == "passed"
-    assert out.passed_cases == 2
-    assert out.total_cases == 2
-    assert out.score == 100
     assert out.language == "python"
-    assert out.error_message is None
+    assert "score" not in out.model_dump()
+    assert "status" not in out.model_dump()
+    assert "passed_cases" not in out.model_dump()
 
     row = _answers(db, assignment.id)[0]
     assert row is not None
+    assert row.status == "passed"
+    assert row.passed_cases == 2
+    assert row.total_cases == 2
+    assert row.score == 100
     assert row.code == code
 
 
@@ -404,20 +406,70 @@ def test_save_coding_persists_grading_verdict_and_code(db, monkeypatch):
         assessment.id, _coding_payload(question, code=code), candidate, db
     )
 
-    assert out.status == "failed"
-    assert out.passed_cases == 1
-    assert out.total_cases == 2
-    assert out.score == 50
-    assert out.execution_time_ms == 15
-    assert [r.case_index for r in out.results] == [0, 1]
-    assert [r.passed for r in out.results] == [True, False]
+    assert "score" not in out.model_dump()
+    assert "status" not in out.model_dump()
+    assert "results" not in out.model_dump()
 
     row = _answers(db, assignment.id)[0]
     assert row.code == code
     assert row.language == "python"
     assert row.status == "failed"
+    assert row.passed_cases == 1
+    assert row.total_cases == 2
+    assert row.score == 50
+    assert row.execution_time_ms == 15
+    assert [r["case_index"] for r in row.results] == [0, 1]
+    assert [r["passed"] for r in row.results] == [True, False]
     assert row.is_correct is None
     assert row.selected_option is None
+
+
+@pytest.mark.parametrize("first,recovered,calls", [
+    ("Sandbox unavailable", True, 2),
+    ("Sandbox unavailable", False, 2),
+    ("Compiler unavailable", False, 1),
+    (None, False, 1),
+])
+def test_bounded_runner_retry(db, monkeypatch, first, recovered, calls):
+    attempts = []
+    def run(*args, **kwargs):
+        attempts.append(True)
+        return ExecutionResult(error=None if recovered and len(attempts)>1 else first)
+    monkeypatch.setattr(QUESTIONS, run)
+    result = answer_routes._run_code(db, "python", "print(0)", [], 5, (1,2,3))
+    assert len(attempts)==calls
+    assert result.error == (None if recovered else first)
+
+
+def test_runner_timeout_preserves_previous_java_grade(db, monkeypatch):
+    from app.services import code_executor as ce
+    company = _company(db, _company_user(db, 1))
+    candidate = _user(db, 10)
+    assessment = _assessment(db, company)
+    section = _section(db, assessment, 1, models.AssessmentSectionTypeEnum.coding)
+    q = _coding(db, section, 1, languages=["java"])
+    assignment = _assignment(db, assessment, candidate)
+    db.commit()
+    db.info["request_owned"] = True
+    monkeypatch.setattr(ce, "_ensure_environment", lambda: None)
+    monkeypatch.setattr(ce, "_image_id", None)
+    outputs = iter(["0 1", "1 3"])
+    def success(command, *args):
+        return ("" if command.startswith("javac") else next(outputs), "", 0, 1, False)
+    original = "class Main {}"
+    monkeypatch.setattr(ce, "_docker_exec", success)
+    save_assessment_answer(assessment.id, _coding_payload(q, original, "java"), candidate, db)
+    row = _answers(db, assignment.id)[0]
+    assert row.score == 100
+    prior = (row.id, row.code, row.score, row.updated_at)
+    monkeypatch.setattr(ce, "_docker_exec", lambda *args: ("", "Time limit exceeded", -1, 15000, True))
+    for endpoint in (answer_routes.run_samples, save_assessment_answer):
+        with pytest.raises(HTTPException) as err:
+            endpoint(assessment.id, _coding_payload(q, "class Main { }", "java"), candidate, db)
+        assert err.value.status_code == 503
+    db.expire_all()
+    row, = _answers(db, assignment.id)
+    assert (row.id, row.code, row.score, row.updated_at) == prior
 
 
 def test_save_coding_compile_error_persists_error_state(db, monkeypatch):
@@ -444,12 +496,14 @@ def test_save_coding_compile_error_persists_error_state(db, monkeypatch):
         db,
     )
 
-    assert out.status == "error"
-    assert out.score == 0
-    assert out.passed_cases == 0
-    assert "expected ';'" in out.error_message
+    assert "score" not in out.model_dump()
+    assert "status" not in out.model_dump()
+    assert "error_message" not in out.model_dump()
     row = _answers(db, assignment.id)[0]
     assert row.status == "error"
+    assert row.score == 0
+    assert row.passed_cases == 0
+    assert "expected ';'" in row.error_message
 
 
 def test_save_coding_validates_language_and_code_before_execution(
@@ -547,12 +601,9 @@ def test_coding_grading_never_leaks_hidden_cases(db, monkeypatch):
     assert "hidden_cases" not in dump
     assert "is_correct" not in dump
     assert "correct_index" not in dump
-    for result in out.results:
-        item = result.model_dump()
-        assert item.keys() == {
-            "case_index", "passed", "status", "stdout", "stderr", "time_ms",
-        }
-        assert item["stdout"] == "" and item["stderr"] == ""
+    assert "score" not in dump
+    assert "status" not in dump
+    assert "results" not in dump
 
     # The stored results carry only index/pass/status/time too.
     row = _answers(db, assignment.id)[0]

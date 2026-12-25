@@ -1,16 +1,16 @@
-import { Sun, Moon, User } from "lucide-react";
+import { Menu, Sun, Moon, User } from "lucide-react";
 import useTheme from "./hooks/useTheme";
 import { useNavigate } from "react-router-dom";
 import NotificationsBell from "../../components/NotificationsBell";
 
-export default function Navbar(): JSX.Element {
+export default function Navbar({ onMenu, open }: { onMenu: () => void; open: boolean }): JSX.Element {
   const { theme, setTheme } = useTheme();
   const navigate = useNavigate();
 
   return (
     <div
       className="
-        h-20 px-8
+        h-20 shrink-0 px-3 sm:px-8
         flex items-center justify-between
         bg-white dark:bg-gray-900
         border-b border-gray-200 dark:border-gray-800
@@ -18,16 +18,16 @@ export default function Navbar(): JSX.Element {
         transition-colors duration-300
       "
     >
-      {/* Left Section - Title */}
-      <div className="flex items-center gap-4">
+      <button aria-label="Company menu" aria-expanded={open} onClick={onMenu} className="md:hidden text-gray-900 dark:text-white p-2"><Menu size={20}/></button>
+      <div className="flex items-center gap-2 sm:gap-4">
         {/* Accent Line */}
-        <div className="w-1.5 h-10 bg-indigo-600 rounded-full" />
+        <div className="hidden sm:block w-1.5 h-10 bg-indigo-600 rounded-full" />
 
         <div>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-white">
+          <h1 className="text-sm sm:text-xl font-bold text-gray-900 dark:text-white">
             Company Dashboard
           </h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400">
+          <p className="hidden sm:block text-sm text-gray-500 dark:text-gray-400">
             Overview & hiring insights
           </p>
         </div>
@@ -36,9 +36,9 @@ export default function Navbar(): JSX.Element {
       {/* Right Section - Controls */}
       <div
         className="
-          flex items-center gap-3
+          flex items-center gap-1 sm:gap-3
           bg-gray-100 dark:bg-gray-800
-          px-4 py-2
+          px-1 sm:px-4 py-2
           rounded-xl
           transition-colors duration-300
         "

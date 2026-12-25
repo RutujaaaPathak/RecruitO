@@ -89,8 +89,8 @@ def _no_llm(monkeypatch):
     monkeypatch.setattr(
         routes,
         "generate_questions",
-        lambda ctx, total, section="mixed": svc.generate_questions(
-            ctx, total, section=section, llm_call=broken
+        lambda ctx, total, section="mixed", provider=None, **kwargs: svc.generate_questions(
+            ctx, total, section=section, llm_call=broken, **kwargs
         ),
     )
 
@@ -135,6 +135,27 @@ def test_start_mixed_covers_all_three_sections(db, _no_llm):
     assert categories == set(schemas.AptitudeSection.__args__) - {"mixed"}
     assert out.section == "mixed"
     assert out.total_questions == out.questions[-1].question_index + 1
+
+
+def test_start_technical_mcq_uses_same_engine_with_own_category(db, _no_llm):
+    candidate = _user(db, 11)
+    out = start_aptitude_test(
+        schemas.AptitudeTestStartIn(
+            practice_type="technical",
+            section="python",
+            difficulty="hard",
+            question_count=5,
+        ),
+        candidate,
+        db,
+    )
+
+    assert out.practice_type == "technical"
+    assert out.section == "python"
+    assert out.difficulty == "hard"
+    assert out.total_questions == 5
+    assert all(q.category == "python" for q in out.questions)
+    assert "correct_index" not in out.model_dump_json()
 
 
 def test_one_in_progress_test_per_section(db, _no_llm):
@@ -212,3 +233,14 @@ def test_rbac_candidate_only(db, _no_llm):
     with pytest.raises(HTTPException) as exc:
         candidate_only(current_user=company_user)
     assert exc.value.status_code == 403
+
+def test_expired_attempt_does_not_block_new_paper(db):
+    user = _user(db, 101)
+    request = schemas.AptitudeTestStartIn(practice_type="technical", section="python", question_count=5)
+    old = start_aptitude_test(request, user, db)
+    row = db.get(models.AptitudeTest, old.id)
+    row.started_at = datetime.utcnow() - timedelta(days=1)
+    db.commit()
+    new = start_aptitude_test(request, user, db)
+    assert new.id != old.id and new.status == models.AssessmentStatusEnum.in_progress
+    assert row.expired and row.status == models.AssessmentStatusEnum.completed

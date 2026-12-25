@@ -71,8 +71,12 @@ interface CodingProblemOut {
   constraints: string;
   sample_cases: SampleCase[];
   supported_languages: string[];
+  guide_views: string[];
+  first_solve: "independent" | "hints" | "answer" | "unknown" | null;
   submission: CodingSubmissionOut | null;
 }
+
+type SolveSummary = Record<"independent" | "hints" | "answer" | "unsolved" | "unknown", number>;
 
 interface CodingTestDetailOut {
   id: number;
@@ -83,9 +87,11 @@ interface CodingTestDetailOut {
   status: "in_progress" | "completed";
   total_problems: number;
   solved_count: number;
+  solve_summary: SolveSummary;
   score: number | null;
   passed: boolean | null;
   pass_percentage: number;
+  remaining_seconds: number | null;
   problems: CodingProblemOut[];
   started_at: string;
   completed_at: string | null;
@@ -101,6 +107,7 @@ interface CodingTestListOut {
   status: "in_progress" | "completed";
   total_problems: number;
   solved_count: number;
+  solve_summary: SolveSummary;
   score: number | null;
   passed: boolean | null;
   pass_percentage: number;
@@ -127,6 +134,12 @@ const LANGUAGE_LABELS: Record<Language, string> = {
   python: "Python",
   java: "Java",
   cpp: "C++",
+};
+
+const STARTERS: Record<Language, string> = {
+  python: "# Read from standard input and print only the requested output.\n",
+  java: "import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner in = new Scanner(System.in);\n        // Write your solution here\n    }\n}\n",
+  cpp: "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    // Write your solution here\n    return 0;\n}\n",
 };
 
 const DIFFICULTY_COLORS: Record<string, string> = {
@@ -181,6 +194,11 @@ export default function CodingTest() {
   const [submitting, setSubmitting] = useState(false);
   const [finishing, setFinishing] = useState(false);
 
+  const [deadline, setDeadline] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const seconds = deadline === null ? null : Math.max(0, Math.ceil((deadline - now) / 1000));
+  const expired = seconds === 0;
+
   const runningRef = useRef(false);
 
   const codeStorageKey = (testId: number, problemIndex: number): string =>
@@ -200,17 +218,17 @@ export default function CodingTest() {
   }, []);
 
   const restoreCode = useCallback((testId: number, detail_: CodingTestDetailOut): void => {
+    const start = Date.now();
+    setNow(start);
+    setDeadline(detail_.remaining_seconds == null ? null : start + detail_.remaining_seconds * 1000);
     const restored: Record<number, string> = {};
     const languages: Record<number, Language> = {};
     for (const p of detail_.problems) {
-      const saved = localStorage.getItem(
-        codeStorageKey(testId, p.problem_index)
-      );
-      if (saved) restored[p.problem_index] = saved;
-      if (p.submission) {
-        const lang = p.submission.language as Language;
-        if (LANGUAGES.includes(lang)) languages[p.problem_index] = lang;
-      }
+      const key = codeStorageKey(testId, p.problem_index);
+      const lang = (localStorage.getItem(key + ".language") ?? p.submission?.language ?? "python") as Language;
+      languages[p.problem_index] = LANGUAGES.includes(lang) ? lang : "python";
+      const saved = localStorage.getItem(key + "." + languages[p.problem_index]) ?? localStorage.getItem(key);
+      if (saved !== null) restored[p.problem_index] = saved;
     }
     setCodeByProblem(restored);
     setLanguageByProblem(languages);
@@ -341,20 +359,52 @@ export default function CodingTest() {
   const setCode = (index: number, value: string): void => {
     setCodeByProblem((prev) => ({ ...prev, [index]: value }));
     if (detail) {
-      localStorage.setItem(codeStorageKey(detail.id, index), value);
+      const key = codeStorageKey(detail.id, index);
+      localStorage.setItem(key + "." + activeLanguage, value);
+      localStorage.setItem(key + ".language", activeLanguage);
+      setRunResult(null);
     }
   };
 
   const activeProblem = detail?.problems[activeIndex] ?? null;
-  const activeCode = activeProblem
-    ? codeByProblem[activeProblem.problem_index] ?? ""
-    : "";
   const activeLanguage = activeProblem
     ? languageByProblem[activeProblem.problem_index] ?? "python"
     : "python";
 
+  const activeCode = activeProblem
+    ? codeByProblem[activeProblem.problem_index] ?? STARTERS[activeLanguage]
+    : "";
+
+  useEffect(() => {
+    if (deadline === null || view !== "active") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [deadline, view]);
+
+  useEffect(() => {
+    if (!expired || view !== "active" || !detail || running || submitting || finishing) return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const result = await api.get<CodingTestDetailOut>("/coding-tests/" + detail.id);
+        if (cancelled) return;
+        if (result.status === "completed") {
+          setDetail(result);
+          setView("results");
+          await refreshTests();
+        } else if (result.remaining_seconds) {
+          setDeadline(Date.now() + result.remaining_seconds * 1000);
+        }
+      } catch (e) {
+        if (!cancelled) setActionError(errMessage(e, "Could not load results. Retry Finish Test."));
+      }
+    };
+    void check();
+    return () => { cancelled = true; };
+  }, [expired, view, detail, running, submitting, finishing, refreshTests]);
+
   const runSample = async (): Promise<void> => {
-    if (!detail || !activeProblem || runningRef.current) return;
+    if (!detail || !activeProblem || runningRef.current || expired) return;
     runningRef.current = true;
     setRunning(true);
     setActionError(null);
@@ -377,7 +427,7 @@ export default function CodingTest() {
   };
 
   const submitSolution = async (): Promise<void> => {
-    if (!detail || !activeProblem || runningRef.current) return;
+    if (!detail || !activeProblem || runningRef.current || expired) return;
     if (
       !window.confirm(
         "Submit this solution for grading against the hidden test cases?"
@@ -387,6 +437,7 @@ export default function CodingTest() {
     }
     runningRef.current = true;
     setSubmitting(true);
+    setRunResult(null);
     setActionError(null);
     try {
       const res = await api.post<CodingSubmissionOut>(
@@ -416,6 +467,15 @@ export default function CodingTest() {
       setSubmitting(false);
     }
   };
+
+  function recordViews(problemId: number, views: string[]) {
+    setDetail(current => current && ({
+      ...current,
+      problems: current.problems.map(problem => problem.id === problemId
+        ? { ...problem, guide_views: [...new Set([...problem.guide_views, ...views])] }
+        : problem),
+    }));
+  }
 
   const finishTest = async (): Promise<void> => {
     if (!detail) return;
@@ -489,6 +549,7 @@ export default function CodingTest() {
   const backButton = (label: string) => (
     <button
       onClick={() => void backToHome()}
+      disabled={running || submitting || finishing}
       className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
@@ -501,7 +562,7 @@ export default function CodingTest() {
         DIFFICULTY_COLORS[difficulty] ?? "bg-white/10 border-white/10 text-white/60"
       }`}
     >
-      {difficulty}
+      {difficulty === "easy" ? "Beginner" : difficulty === "medium" ? "Intermediate" : "Advanced"}
     </span>
   );
 
@@ -531,7 +592,9 @@ export default function CodingTest() {
           </h1>
           <p className="text-white/50 mt-2">
             Solve programming challenges in Python, Java or C++. Your score is
-            based on the hidden test cases your solution passes.
+            based on the hidden test cases your solution passes. Each attempt draws from 30 problems
+            across beginner, intermediate and advanced levels. You have 15 minutes per problem,
+            shared across the test. Only submitted solutions count.
           </p>
         </div>
       </div>
@@ -719,6 +782,7 @@ export default function CodingTest() {
                     )}
                   </button>
                 </div>
+                <SolveBreakdown counts={t.solve_summary} compact />
               </motion.div>
             ))}
           </div>
@@ -744,6 +808,12 @@ export default function CodingTest() {
       <div className="space-y-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           {backButton("Back")}
+          {seconds !== null && (
+            <span role="timer" className={"flex items-center gap-2 font-mono tabular-nums " + (seconds < 300 ? "text-red-300" : "text-emerald-300")}>
+              <Clock size={16} />
+              {expired ? "Time is up" : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + " remaining"}
+            </span>
+          )}
           <Button
             onClick={() => void finishTest()}
             disabled={finishing || running || submitting}
@@ -765,13 +835,13 @@ export default function CodingTest() {
             </h1>
             <p className="text-white/50 mt-1">
               {detail.company_name || "Company"} • {detail.total_problems}{" "}
-              problems • no timer
+              problems {seconds === null ? "(untimed)" : ""}
             </p>
           </div>
           <span className="text-sm text-white/60">
             Solved{" "}
             <span className="text-white font-semibold">
-              {detail.solved_count || solvedCount}
+              {solvedCount}
             </span>{" "}
             of {detail.total_problems}
           </span>
@@ -787,6 +857,7 @@ export default function CodingTest() {
             return (
               <button
                 key={p.id}
+                disabled={running || submitting || finishing}
                 type="button"
                 onClick={() => {
                   setActiveIndex(index);
@@ -907,6 +978,7 @@ export default function CodingTest() {
               </div>
             ))}
           </div>
+          <ProblemGuide key={problem.id + activeLanguage} testId={detail.id} problem={problem} onViews={recordViews} language={activeLanguage} />
         </motion.div>
 
         {/* Editor */}
@@ -922,12 +994,19 @@ export default function CodingTest() {
                 onChange={(e) => {
                   const lang = e.target.value as Language;
                   if (!LANGUAGES.includes(lang)) return;
+                  const index = problem.problem_index;
+                  const key = codeStorageKey(detail.id, index);
+                  localStorage.setItem(key + "." + activeLanguage, activeCode);
+                  localStorage.setItem(key + ".language", lang);
+                  const draft = localStorage.getItem(key + "." + lang) ?? STARTERS[lang];
+                  setCodeByProblem((prev) => ({ ...prev, [index]: draft }));
+                  setRunResult(null);
                   setLanguageByProblem((prev) => ({
                     ...prev,
                     [problem.problem_index]: lang,
                   }));
                 }}
-                disabled={running || submitting}
+                disabled={running || submitting || finishing || expired}
                 className="bg-white/10 border border-white/20 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
               >
                 {LANGUAGES.map((lang) => (
@@ -940,9 +1019,17 @@ export default function CodingTest() {
           </div>
 
           <textarea
+            aria-label="Solution editor"
+            onKeyDown={(event) => {
+              if (event.key !== "Tab" || event.shiftKey) return;
+              event.preventDefault();
+              const editor = event.currentTarget;
+              editor.setRangeText("    ", editor.selectionStart, editor.selectionEnd, "end");
+              setCode(problem.problem_index, editor.value);
+            }}
             value={activeCode}
             onChange={(e) => setCode(problem.problem_index, e.target.value)}
-            disabled={running || submitting}
+            disabled={running || submitting || finishing || expired}
             spellCheck={false}
             placeholder={`Write your ${LANGUAGE_LABELS[activeLanguage]} solution here. Read the input from stdin and write the answer to stdout.`}
             className="w-full h-72 rounded-xl bg-black/40 border border-white/10 p-4 font-mono text-sm text-emerald-200 focus:outline-none focus:ring-2 focus:ring-violet-500/50 disabled:opacity-60 resize-y"
@@ -951,7 +1038,7 @@ export default function CodingTest() {
           <div className="flex flex-wrap items-center gap-3 mt-4">
             <Button
               onClick={() => void runSample()}
-              disabled={running || submitting || finishing}
+              disabled={running || submitting || finishing || expired || !activeCode.trim()}
               className="bg-white/10 text-white hover:bg-white/20"
             >
               {running ? (
@@ -963,7 +1050,7 @@ export default function CodingTest() {
             </Button>
             <Button
               onClick={() => void submitSolution()}
-              disabled={running || submitting || finishing}
+              disabled={running || submitting || finishing || expired || !activeCode.trim()}
               className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
             >
               {submitting ? (
@@ -987,6 +1074,16 @@ export default function CodingTest() {
             )}
           </div>
 
+          <div role="status" className="mt-3 text-sm text-slate-300">
+            {running ? "Running sample cases..." : submitting ? "Grading hidden cases..." : finishing ? "Finalizing results..." : null}
+            {!running && !submitting && !runResult && problem.submission && (
+              <>
+                <p>Last submission ({problem.submission.language}) &middot; {problem.submission.results.map((r) => r.status.replace(/_/g, " ")).join(" / ")}</p>
+                {problem.submission.error_message && <pre className="whitespace-pre-wrap text-red-300">{problem.submission.error_message}</pre>}
+              </>
+            )}
+          </div>
+
           {runResult && (
             <div className="mt-6">
               <div className="flex flex-wrap items-center gap-3 mb-3">
@@ -999,7 +1096,7 @@ export default function CodingTest() {
                   </span>
                 ) : (
                   <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300">
-                    Compiled OK
+                    {runResults.filter((r) => r.passed).length} / {runResults.length} samples passed
                   </span>
                 )}
               </div>
@@ -1037,7 +1134,8 @@ export default function CodingTest() {
                       <pre className="bg-black/40 rounded-lg p-3 text-emerald-200 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                         {r.stdout}
                       </pre>
-                    ) : !r.passed ? (
+                    ) : null}
+                    {!r.passed ? (
                       <pre className="bg-black/40 rounded-lg p-3 text-red-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                         {r.stderr || "Wrong answer"}
                       </pre>
@@ -1119,7 +1217,7 @@ export default function CodingTest() {
           {score != null && detail && (
             <div className="text-right">
               <span className="text-white/50 text-sm block">
-                {detail.solved_count} of {detail.total_problems} problems solved
+                {detail.solved_count} of {detail.total_problems} problems passed on the latest submission
               </span>
               <span
                 className={`text-5xl font-bold ${scoreColor(score)}`}
@@ -1153,6 +1251,7 @@ export default function CodingTest() {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
+            <SolveBreakdown counts={detail.solve_summary} />
             <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
               Your score is based on the hidden test cases each solution
               passed. Inputs and expected outputs of hidden cases are never
@@ -1160,6 +1259,11 @@ export default function CodingTest() {
             </div>
 
             <div className="space-y-3">
+              <p className="text-sm text-white/70">
+                Each label reflects help used before the first passing submission.
+                Later review counts toward total views without changing that label.
+                Scores use the latest submission.
+              </p>
               {detail.problems.map((p, index) => (
                 <div
                   key={p.id}
@@ -1170,6 +1274,9 @@ export default function CodingTest() {
                     <div>
                       <p className="font-semibold">
                         {index + 1}. {p.title}
+                      </p>
+                      <p className="text-sm text-violet-200 my-1">
+                        {p.first_solve ? solveLabels[p.first_solve] : "Unsolved"}
                       </p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <DifficultyBadge difficulty={p.difficulty} />
@@ -1194,6 +1301,7 @@ export default function CodingTest() {
                       Not attempted
                     </span>
                   )}
+                  <ProblemGuide key={p.id} testId={detail.id} problem={p} onViews={recordViews} />
                 </div>
               ))}
             </div>
@@ -1245,6 +1353,7 @@ function listOutFromDetail(detail: CodingTestDetailOut): CodingTestListOut {
     status: detail.status,
     total_problems: detail.total_problems,
     solved_count: detail.solved_count,
+    solve_summary: detail.solve_summary,
     score: detail.score,
     passed: detail.passed,
     pass_percentage: detail.pass_percentage,
@@ -1253,4 +1362,112 @@ function listOutFromDetail(detail: CodingTestDetailOut): CodingTestListOut {
     created_at: detail.created_at,
     updated_at: detail.updated_at,
   };
+}
+type Reference = { code: string; approach: string; time: string; space: string };
+
+
+const solveLabels = {
+  independent: "Solved independently",
+  hints: "Solved with hints",
+  answer: "Solved after viewing the answer",
+  unknown: "Solved - help history unavailable",
+};
+
+function ProblemGuide({ testId, problem, language, onViews }: {
+  testId: number;
+  problem: CodingProblemOut;
+  language?: Language;
+  onViews: (problemId: number, views: string[]) => void;
+}) {
+  const endpoint = `/coding-tests/${testId}/problems/${problem.problem_index}/guide/`;
+  const viewed = new Set(problem.guide_views);
+  const [hints, setHints] = useState<string[]>([]);
+  const [answer, setAnswer] = useState<Reference | null>(null);
+  const [selected, setSelected] = useState<Language>(language ?? "python");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function reveal(item: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await api.post<({ hint: string } | Reference) & { views: string[] }>(endpoint + item);
+      onViews(problem.id, data.views);
+      if ("hint" in data) setHints(previous => [...previous, data.hint]);
+      else setAnswer(data);
+    } catch (e) {
+      setError(errMessage(e, "Could not load help. Please try again."));
+    } finally { setBusy(false); }
+  }
+
+  const button = "rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50";
+  const seen = LANGUAGES.filter(lang => viewed.has(lang)).map(lang => LANGUAGE_LABELS[lang]);
+  return <section aria-label="Practice help" className="w-full min-w-0 mt-4 space-y-3">
+    <div className="flex flex-wrap gap-2 items-center">
+      <button type="button" disabled={busy}
+        className={button + " bg-amber-400/10 text-amber-200 hover:bg-amber-400/20 flex items-center gap-2"}
+        onClick={() => hints.length === 2 ? setHints([]) : void reveal("hint" + (hints.length + 1))}>
+        <Lightbulb size={16} />{["Get Hint", "Get Next Hint", "Hide Hints"][hints.length]}
+      </button>
+      <button type="button" disabled={busy} className={button + " bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"}
+        onClick={() => answer ? setAnswer(null) : void reveal(selected)}>
+        {answer ? "Hide Answer" : "Show Answer"}
+      </button>
+      <select aria-label="Answer language" value={selected} disabled={busy}
+        className="bg-slate-900 rounded-lg px-2 py-2 text-sm"
+        onChange={event => { setSelected(event.target.value as Language); setAnswer(null); }}>
+        {LANGUAGES.map(lang => <option key={lang} value={lang}>{LANGUAGE_LABELS[lang]}</option>)}
+      </select>
+      {busy && <span role="status">Loading...</span>}
+    </div>
+    {!!viewed.size && <p className="text-xs text-white/60">
+      Hints viewed {Number(viewed.has("hint1")) + Number(viewed.has("hint2"))}/2
+      {seen.length > 0 && " - Answer viewed in " + seen.join(", ")}
+    </p>}
+    {error && <p role="alert" className="text-amber-300">{error}</p>}
+    <div aria-live="polite" className="space-y-2">
+      {hints.map((hint,i) => <p key={i} className="rounded-lg bg-amber-400/10 p-3 text-sm text-amber-100">
+        <strong>Hint {i+1}. </strong>{hint}
+      </p>)}
+    </div>
+    {answer && <article className="rounded-xl bg-black/30 p-4 space-y-3 text-sm">
+      <h3 className="font-semibold text-violet-200">{LANGUAGE_LABELS[selected]} solution</h3>
+      <p>{answer.approach}</p>
+      <p className="text-white/70">Time {answer.time} &middot; Auxiliary space {answer.space} (excluding input and output)</p>
+      <pre tabIndex={0} className="overflow-auto max-h-96 bg-black/40 rounded-lg p-3 text-xs text-blue-100"><code>{answer.code}</code></pre>
+    </article>}
+  </section>;
+}
+
+const solveCategories = [
+  ["independent", "Independently", "text-emerald-300"],
+  ["hints", "With hints", "text-amber-200"],
+  ["answer", "After viewing the answer", "text-violet-300"],
+  ["unsolved", "Unsolved", "text-slate-300"],
+  ["unknown", "Solved without recorded help history", "text-sky-200"],
+] as const;
+
+function SolveBreakdown({ counts, compact = false }: { counts: SolveSummary; compact?: boolean }) {
+  if (!counts) return null;
+  return (
+    <section aria-label="First solve summary" className="w-full border-t border-white/10 pt-3">
+      <h3 className={compact ? "mb-2 text-xs text-white/60" : "mb-3 text-lg font-semibold"}>
+        First solve summary
+      </h3>
+      <dl className={compact ? "flex flex-wrap gap-x-5 gap-y-2" : "grid grid-cols-2 gap-3 sm:grid-cols-4"}>
+        {solveCategories.map(([key, label, color]) => {
+          if (key === "unknown" && !counts.unknown) return null;
+          return (
+            <div key={key} className={compact ? "flex items-center gap-2" :
+              "flex flex-col justify-between rounded-xl bg-white/5 p-4" + (key === "unknown" ? " col-span-full" : "")}>
+              <dt className="text-sm text-white/75">{label}</dt>
+              <dd className={color + " font-semibold tabular-nums " + (compact ? "text-base" : "mt-1 text-2xl")}>
+                {counts[key]}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    </section>
+  );
 }

@@ -1,10 +1,13 @@
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, HTTPException, status
+from app.routes import account_settings as settings
+from fastapi import BackgroundTasks, APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.deps import get_db, get_company_for_user, require_company_approved
 from app.auth import get_current_user, RoleChecker
 from app import models, schemas
+from app.services.admin_console import audit, latest
+from sqlalchemy import select
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -50,6 +53,7 @@ def create_job(
     payload: schemas.JobCreate,
     current_user: models.User = Depends(RoleChecker(["company"])),
     db: Session = Depends(get_db),
+    tasks: BackgroundTasks = None,
 ):
     """Company creates a job posting."""
     company = _company_of_current(db, current_user)
@@ -69,6 +73,8 @@ def create_job(
         status=payload.status,
     )
     db.add(job)
+    if tasks:
+        settings.job_matches(db, job, tasks)
     db.commit()
     db.refresh(job)
     return _to_job_out(job)
@@ -147,6 +153,12 @@ def update_job(
             )
 
     data = payload.model_dump(exclude_unset=True)
+    if data.get("status") == models.JobStatusEnum.open:
+        db.refresh(job, with_for_update=True)
+        if db.scalar(select(latest("job", job.id))) == "removed":
+            raise HTTPException(403, "An administrator must restore this listing first.")
+    if current_user.role == models.RoleEnum.admin:
+        audit(db, current_user, "job edit", job.id, "edited listing")
     for field, value in data.items():
         setattr(job, field, value)
     db.commit()
@@ -172,6 +184,8 @@ def delete_job(
                 detail="You do not have permission to delete this job",
             )
 
+    if current_user.role == models.RoleEnum.admin:
+        audit(db, current_user, "job", job.id, "deleted listing")
     db.delete(job)
     db.commit()
     return None

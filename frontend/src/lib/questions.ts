@@ -1,6 +1,23 @@
 import { api } from "./api";
 
 export type AssessmentQuestionType = "mcq" | "coding";
+export type AssessmentQuestionSource = "manual" | "ai";
+export type AssessmentQuestionValidationStatus =
+  | "pending"
+  | "valid"
+  | "invalid"
+  | "needs_review";
+export type AssessmentQuestionReviewStatus =
+  | "draft"
+  | "approved"
+  | "rejected";
+export type AssessmentGenerationJobStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "partial"
+  | "failed"
+  | "cancelled";
 
 export const SUPPORTED_CODING_LANGUAGES: string[] = ["python", "java", "cpp"];
 export const CODING_DIFFICULTIES: string[] = ["easy", "medium", "hard"];
@@ -31,11 +48,91 @@ export interface AssessmentQuestion {
   hidden_cases: QuestionTestCase[] | null;
   time_limit_seconds: number | null;
   supported_languages: string[] | null;
+  source: AssessmentQuestionSource;
+  generation_job_id: number | null;
+  content_hash: string | null;
+  validation_status: AssessmentQuestionValidationStatus;
+  validation_notes: Record<string, unknown> | null;
+  review_status: AssessmentQuestionReviewStatus;
+  reviewed_by: number | null;
+  reviewed_at: string | null;
+  model_used: string | null;
+  prompt_version: string | null;
+  generated_at: string | null;
   created_at: string;
   updated_at: string;
 }
 
+export interface AssessmentGenerationCodingConfig {
+  languages: string[];
+  time_limit_seconds: number;
+  hidden_case_count: number;
+}
+
+export interface AssessmentGenerationConfig {
+  enabled: boolean;
+  question_count: number;
+  topics: string[];
+  difficulty_mix: Record<string, number>;
+  marks_per_question: number;
+  auto_approve: boolean;
+  coding: AssessmentGenerationCodingConfig | null;
+}
+
+export type AssessmentGenerationConfigInput = Partial<
+  Omit<AssessmentGenerationConfig, "coding">
+> & {
+  coding?: Partial<AssessmentGenerationCodingConfig> | null;
+};
+
+export const DEFAULT_ASSESSMENT_GENERATION_CONFIG: AssessmentGenerationConfig =
+  {
+    enabled: true,
+    question_count: 10,
+    topics: [],
+    difficulty_mix: { easy: 0.3, medium: 0.5, hard: 0.2 },
+    marks_per_question: 1,
+    auto_approve: false,
+    coding: null,
+  };
+
+export interface AssessmentGenerationJob {
+  id: number;
+  company_id: number;
+  assessment_id: number;
+  section_id: number | null;
+  created_by: number | null;
+  status: AssessmentGenerationJobStatus;
+  request: Record<string, unknown> | null;
+  result_summary: Record<string, unknown> | null;
+  error: string | null;
+  provider: string | null;
+  model: string | null;
+  prompt_version: string | null;
+  attempts: number;
+  max_attempts: number;
+  cancel_requested: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QuestionReviewUpdate {
+  review_status: AssessmentQuestionReviewStatus;
+}
+
+export interface QuestionReviewBatchIn {
+  question_ids: number[];
+  review_status: Extract<
+    AssessmentQuestionReviewStatus,
+    "approved" | "rejected"
+  >;
+}
+
 export type McqQuestionPayload = {
+  category?: string | null;
+  difficulty?: string | null;
   question_type: "mcq";
   question_text: string;
   options: string[];
@@ -64,6 +161,8 @@ export type CodingQuestionPayload = {
 export type QuestionPayload = McqQuestionPayload | CodingQuestionPayload;
 
 export interface McqQuestionFormState {
+  category?: string;
+  difficulty?: string;
   question_text: string;
   options: string[];
   correctIndex: number | null;
@@ -130,6 +229,8 @@ export function questionToMcqForm(
     question_text: question.question_text,
     options: question.options ? [...question.options] : [],
     correctIndex: question.correct_index,
+    category: question.category ?? "",
+    difficulty: question.difficulty ?? "",
     marks: question.marks != null ? String(question.marks) : "",
     explanation: question.explanation ?? "",
   };
@@ -250,6 +351,8 @@ export function mcqFormToPayload(
     question_text: form.question_text.trim(),
     options: form.options.map((option) => option.trim()),
     correct_index: correctIndex,
+    category: form.category?.trim() || null,
+    difficulty: form.difficulty || null,
     marks: parseOptionalMarks(form.marks),
     explanation: form.explanation.trim() || null,
   };
@@ -284,12 +387,46 @@ export function codingFormToPayload(
   };
 }
 
-export function listQuestions(
+export function generateQuestions(
+  assessmentId: number,
+  sectionId: number,
+  config?: AssessmentGenerationConfigInput
+): Promise<AssessmentGenerationJob> {
+  return api.post<AssessmentGenerationJob>(
+    `/assessments/${assessmentId}/sections/${sectionId}/generate`,
+    config
+  );
+}
+
+export function listGenerationJobs(
   assessmentId: number,
   sectionId: number
+): Promise<AssessmentGenerationJob[]> {
+  return api.get<AssessmentGenerationJob[]>(
+    `/assessments/${assessmentId}/sections/${sectionId}/generation-jobs`
+  );
+}
+
+export function getGenerationJob(
+  assessmentId: number,
+  sectionId: number,
+  jobId: number
+): Promise<AssessmentGenerationJob> {
+  return api.get<AssessmentGenerationJob>(
+    `/assessments/${assessmentId}/sections/${sectionId}/generation-jobs/${jobId}`
+  );
+}
+
+export function listQuestions(
+  assessmentId: number,
+  sectionId: number,
+  reviewStatus?: AssessmentQuestionReviewStatus
 ): Promise<AssessmentQuestion[]> {
+  const query = reviewStatus
+    ? `?review_status=${encodeURIComponent(reviewStatus)}`
+    : "";
   return api.get<AssessmentQuestion[]>(
-    `/assessments/${assessmentId}/sections/${sectionId}/questions`
+    `/assessments/${assessmentId}/sections/${sectionId}/questions${query}`
   );
 }
 
@@ -334,5 +471,28 @@ export function reorderQuestions(
   return api.put<AssessmentQuestion[]>(
     `/assessments/${assessmentId}/sections/${sectionId}/questions/reorder`,
     { ordered_question_ids: orderedQuestionIds }
+  );
+}
+
+export function reviewQuestionsBatch(
+  assessmentId: number,
+  sectionId: number,
+  payload: QuestionReviewBatchIn
+): Promise<AssessmentQuestion[]> {
+  return api.post<AssessmentQuestion[]>(
+    `/assessments/${assessmentId}/sections/${sectionId}/questions/review-batch`,
+    payload
+  );
+}
+
+export function reviewQuestion(
+  assessmentId: number,
+  sectionId: number,
+  questionId: number,
+  payload: QuestionReviewUpdate
+): Promise<AssessmentQuestion> {
+  return api.patch<AssessmentQuestion>(
+    `/assessments/${assessmentId}/sections/${sectionId}/questions/${questionId}/review`,
+    payload
   );
 }

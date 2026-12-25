@@ -32,6 +32,7 @@ from app.routes.aptitude_tests import (  # noqa: E402
     _results_out,
     _selected_map,
 )
+from app.services.ai.provider import AIUnavailableError  # noqa: E402
 from app.services.aptitude_test import (  # noqa: E402
     CATEGORIES,
     DEFAULT_PASS_PERCENTAGE,
@@ -41,6 +42,8 @@ from app.services.aptitude_test import (  # noqa: E402
     FALLBACK_NOTICE,
     APTITUDE_SYSTEM_PROMPT,
     MIXED,
+    PARTIAL_BANK_NOTICE,
+    TECHNICAL_TOPICS,
     build_answer_row,
     build_generation_prompt,
     build_question_row,
@@ -51,6 +54,7 @@ from app.services.aptitude_test import (  # noqa: E402
     finalize_test,
     generate_questions,
     is_expired,
+    normalize_practice_type,
     normalize_section,
     parse_generation_json,
     pass_threshold,
@@ -184,11 +188,11 @@ def test_category_rotation_repeats_round_robin():
 # Prompt building
 # ---------------------------------------------------------------------------
 
-def test_build_generation_prompt_is_grounded():
+def test_common_practice_prompt_excludes_account_data():
     prompt = build_generation_prompt(_ctx(), 20)
-    assert "SUPPLIED CONTEXT" in prompt
-    assert "Sara Chen" in prompt
-    assert "Backend Engineer" in prompt
+    assert prompt == build_generation_prompt(None, 20)
+    assert "Sara Chen" not in prompt
+    assert "Backend Engineer" not in prompt
     assert "NUMBER OF QUESTIONS: 20" in prompt
     assert "quantitative, logical_reasoning, verbal" in prompt
     assert "recruito" in APTITUDE_SYSTEM_PROMPT.lower()
@@ -294,8 +298,54 @@ def test_generate_questions_falls_back_entirely_when_llm_broken():
     assert result["used_fallback"] is True
     assert len(result["questions"]) == 20
     assert all(q["generated_by"] == "fallback" for q in result["questions"])
-    assert "connection refused" in result["notice"]
+    assert "connection refused" not in result["notice"]
     assert FALLBACK_NOTICE in result["questions"][0]["notice"]
+
+
+def test_generate_questions_uses_configured_ai_provider():
+    class FakeProvider:
+        provider_name = "ollama"
+        model = "qwen2.5:7b"
+
+        def __init__(self):
+            self.messages = None
+
+        def generate_json(self, messages, **kwargs):
+            self.messages = messages
+            return {
+                "questions": [
+                    _llm_item(question=f"Generated {i}") for i in range(20)
+                ]
+            }
+
+        def close(self):
+            pass
+
+    provider = FakeProvider()
+    result = generate_questions(_ctx(), 20, provider=provider)
+
+    assert result["generated_by"] == "llm"
+    assert result["used_fallback"] is False
+    assert result["model_used"] == "qwen2.5:7b"
+    assert provider.messages[0]["role"] == "system"
+    assert provider.messages[0]["content"] == APTITUDE_SYSTEM_PROMPT
+
+
+def test_generate_questions_logs_unavailable_provider_and_keeps_fallback(caplog):
+    class UnavailableProvider:
+        model = "qwen2.5:7b"
+
+        def generate_json(self, messages, **kwargs):
+            raise AIUnavailableError("Connection refused")
+
+        def close(self):
+            pass
+
+    result = generate_questions(_ctx(), 20, provider=UnavailableProvider())
+
+    assert result["generated_by"] == "fallback"
+    assert FALLBACK_NOTICE in result["notice"]
+    assert "aptitude_ai_unavailable" in caplog.text
 
 
 def test_generate_questions_pads_partial_llm_batch_to_full():
@@ -308,6 +358,7 @@ def test_generate_questions_pads_partial_llm_batch_to_full():
     assert len(result["questions"]) == 20
     assert [q["generated_by"] for q in result["questions"][:3]] == ["llm"] * 3
     assert all(q["generated_by"] == "fallback" for q in result["questions"][3:])
+    assert PARTIAL_BANK_NOTICE in result["questions"][3]["notice"]
     # Indices remain 0..19 so question order is stable after a refresh.
     assert [q["question_index"] for q in result["questions"]] == list(range(20))
 
@@ -326,6 +377,54 @@ def test_fallback_question_bank_is_deterministic_and_valid():
     assert [q["category"] for q in first] == (
         CATEGORIES * (20 // len(CATEGORIES) + 1)
     )[:20]
+
+
+def test_technical_mcq_fallback_is_deterministic_and_topic_scoped():
+    first = [fallback_question_at(i, "python", "technical") for i in range(5)]
+    second = [fallback_question_at(i, "python", "technical") for i in range(5)]
+
+    assert [q["question"] for q in first] == [q["question"] for q in second]
+    assert len(TECHNICAL_TOPICS) == 9
+    assert all(q["category"] == "python" for q in first)
+    assert all(len(q["options"]) == 4 for q in first)
+    assert all(0 <= q["correct_index"] <= 3 for q in first)
+
+
+def test_technical_mcq_generation_uses_technical_prompt_and_fallback():
+    def fake_llm(prompt, system=None):
+        assert "DIFFICULTY: hard" in prompt
+        assert "python, java, c_cpp" in prompt
+        assert "technical interviewer" in system.lower()
+        return {
+            "questions": [
+                {
+                    "category": "python",
+                    "question": "Technical question?",
+                    "options": ["a", "b", "c", "d"],
+                    "correct_index": 1,
+                }
+            ]
+        }
+
+    result = generate_questions(
+        _ctx(),
+        5,
+        section="mixed",
+        llm_call=fake_llm,
+        practice_type="technical",
+        difficulty="hard",
+    )
+
+    assert result["generated_by"] == "mixed"
+    assert result["questions"][0]["category"] == "python"
+    assert all(q["category"] in TECHNICAL_TOPICS for q in result["questions"])
+
+
+def test_normalize_technical_topic_aliases():
+    assert normalize_practice_type("technical_mcq") == "technical"
+    assert normalize_section("C++", "technical") == "c_cpp"
+    assert normalize_section("DBMS", "technical") == "dbms_sql"
+    assert normalize_section("quantitative", "technical") == "mixed"
 
 
 def test_build_question_row_persists_options_and_answer_key():
@@ -1012,3 +1111,13 @@ def test_common_detail_and_list_carry_section_label():
 
     item = _list_out(test)
     assert item.section == "quantitative"
+
+def test_mixed_technical_bank_preserves_topic_and_difficulty():
+    from app.services.aptitude_test import _TECHNICAL_FALLBACK_BANK
+    original = {q["question"]: q["category"] for q in _TECHNICAL_FALLBACK_BANK}
+    drawn = [fallback_question_at(i, "mixed", "technical") for i in range(len(original))]
+    assert len({q["question"] for q in drawn}) == len(original)
+    for i, question in enumerate(drawn):
+        assert question["category"] == original[question["question"]] == TECHNICAL_TOPICS[i % 9]
+        hard = fallback_question_at(i, "mixed", "technical", "hard")
+        assert hard["difficulty"] == "hard" and hard["category"] == question["category"]

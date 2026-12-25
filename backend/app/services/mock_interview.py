@@ -24,6 +24,7 @@ assembles its own small context block from the shared low-level helpers so the
 mock interview stays decoupled from the chatbot.
 """
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -35,7 +36,7 @@ from app.models import (
     Resume,
     User,
 )
-from app.services import llm_client, semantic_matcher
+from app.services import llm_client, semantic_matcher, technical_grading
 from app.services.resume_retriever import (
     DEFAULT_TOP_K,
     retrieve_chunks_for_job,
@@ -217,7 +218,7 @@ class InterviewContext:
 
 
 def resolve_interview_context(
-    db: Session, user: User, application: Optional[Application]
+    db: Session, user: User, application: Optional[Application], *, local_only: bool = False
 ) -> InterviewContext:
     """Build the grounded context for a candidate and their application."""
     resume = None
@@ -246,6 +247,18 @@ def resolve_interview_context(
             ctx.job_company = job.company.name if job.company else None
             ctx.job_skills = list(job.skills or [])
             ctx.job_description = (job.description or "").strip() or None
+
+        if local_only:
+            from app.models import ResumeChunk
+            from app.services.resume_retriever import keyword_retrieval
+            evidence = (ctx.resume_text or "") + " " + " ".join(ctx.profile_skills)
+            gap = analyze_skill_gap(evidence, ctx.job_skills, ctx.job_description or "")
+            ctx.matched_skills = list(gap.matched_skills)
+            ctx.missing_skills = [s.skill for s in gap.missing_skills]
+            if resume and ctx.job_description:
+                chunks = db.query(ResumeChunk).filter_by(resume_id=resume.id).all()
+                ctx.retrieved_chunks = keyword_retrieval(chunks, ctx.job_description, top_k=DEFAULT_TOP_K)
+            return ctx
 
         if ctx.resume_text and (ctx.job_skills or ctx.job_description):
             gap = analyze_skill_gap(
@@ -1033,6 +1046,11 @@ def build_question_row(
         generated_by=question_result.get("generated_by", "fallback"),
         notice=question_result.get("notice"),
         question_sources=sources or None,
+        # Private until submission. The public question DTO never reads evaluation.
+        evaluation=({"reference_points": question_result.get("reference_points"),
+                     "template": question_result.get("template"),
+                     "alternatives": question_result.get("alternatives")}
+                    if question_result.get("reference_points") or question_result.get("template") else None),
     )
 
 
@@ -1087,6 +1105,7 @@ def build_qa_pairs(questions: List[MockInterviewQuestion]) -> List[Dict[str, Any
                 "category": q.category,
                 "question": q.question_text,
                 "answer": q.answer_text,
+                "method": (getattr(q, "evaluation", None) or {}).get("grading_method"),
                 "score": q.score if q.score is not None else 0,
                 "strengths": q.strengths or [],
                 "weaknesses": q.weaknesses or [],
@@ -1094,3 +1113,241 @@ def build_qa_pairs(questions: List[MockInterviewQuestion]) -> List[Dict[str, Any
             }
         )
     return pairs
+
+# Text interview plans are public templates. Gemini receives only these fixed
+# topics and placeholders. Resume matching and answer evaluation stay local.
+_ROUNDS = {
+    "technical": [
+        ("technical", "fundamentals", "Which core feature of [SKILL] would you use in [ROLE], and why?"),
+        ("project_experience", "project", "Describe a project using [SKILL]. What did you implement and how did you verify it?"),
+        ("problem_solving", "debugging", "A change involving [SKILL] introduces intermittent failures. How would you isolate the cause?"),
+        ("technical", "design", "What design trade-off would you consider when choosing [SKILL] over an alternative?"),
+        ("problem_solving", "performance", "How would you measure and improve performance in a project involving [SKILL]?"),
+        ("technical", "testing", "How would you test a feature built with [SKILL], including boundary cases?"),
+        ("project_experience", "integration", "How would you integrate [SKILL] into an existing system without breaking users?"),
+        ("technical", "reliability", "Which failure modes would you monitor when using [SKILL] and how would you recover?"),
+    ],
+    "hr": [
+        ("communication", "introduction", "How would you introduce yourself and explain your fit for [ROLE]?"),
+        ("work_experience", "strength", "Which strength would help you in [ROLE]? Give an example involving [SKILL]."),
+        ("motivation", "weakness", "Which weakness are you working on, and how will you measure improvement?"),
+        ("motivation", "goals", "How does [ROLE] fit your career goals over the next two years?"),
+        ("behavioral", "teamwork", "Describe your contribution to a team project. How did you help others succeed?"),
+        ("behavioral", "conflict", "How did you handle a disagreement with a teammate and what was the outcome?"),
+        ("behavioral", "pressure", "Two deadlines clash in [ROLE]. How would you prioritize and communicate the decision?"),
+        ("work_experience", "feedback", "What difficult feedback did you receive and what changed as a result?"),
+    ],
+}
+
+
+def _round_templates(kind, count):
+    from app.config import AISettings
+    from app.services.ai.provider import AIError, build_ai_provider
+    import json
+
+    plan = _ROUNDS[kind]
+    model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key or not re.fullmatch(r"gemini-[a-zA-Z0-9.-]+", model):
+        return [], "local"
+    topics = [plan[i % len(plan)][1:] for i in range(count)]
+    try:
+        provider = build_ai_provider(AISettings(
+            provider="openai_compatible", model=model, api_key=key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            timeout_seconds=45, max_retries=0))
+        try:
+            result = provider.generate_json([
+                {"role": "system", "content": technical_grading.PROMPT if kind == "technical" else (
+                    'Return JSON {"questions":["question?", ...]} only. Write one distinct concise '
+                    'HR interview question per entry in order. Each entry gives a topic and an example. '
+                    'Vary the scenario. Preserve all literal [SKILL] and [ROLE] placeholders. '
+                    'Never invent personal facts or names. Focus on behavior, not technical trivia. '
+                    'No numbering or answers. End every HR question with a question mark.')},
+                {"role": "user", "content": kind + " interview " + json.dumps(topics)},
+            ], temperature=0.35 if kind == "technical" else 0.65)
+            items = result.get("questions")
+            if isinstance(items, list):
+                return items, model
+        finally:
+            provider.close()
+    except AIError:
+        pass
+    return [], "local"
+
+
+def _hr_prompt(text, default):
+    """Normalize common spoken HR prompts before checking the question contract."""
+    if not isinstance(text, str) or not 15 <= len(text.strip()) <= 500:
+        return text
+    text = text.strip()
+    if "?" not in text and re.match(r"^(tell me|describe|share|explain|give me|introduce|walk me)\b", text, re.I):
+        text = "Could you " + text[0].lower() + text[1:].rstrip(".") + "?"
+    if "[ROLE]" in default and "[ROLE]" not in text:
+        text += " Relate your answer to [ROLE]."
+    if "[SKILL]" in default and "[SKILL]" not in text:
+        text += " Consider an example involving [SKILL]."
+    return text
+
+
+def round_questions(ctx, kind, count):
+    from app.services.resume_parser import extract_skills_from_text
+
+    plan = _ROUNDS[kind]
+    generated, model = _round_templates(kind, count)
+    skills = {}
+    for value in [*ctx.profile_skills, *ctx.matched_skills,
+                  *extract_skills_from_text(ctx.resume_text or ""), *ctx.job_skills]:
+        if isinstance(value, str) and value.strip():
+            skills.setdefault(value.strip().casefold(), value.strip()[:80])
+    choices = list(skills.values()) or ["a technology of your choice"]
+    example = next((line.strip() for line in (ctx.resume_text or "").splitlines()
+                    if 25 <= len(line.strip()) <= 240 and not re.search(r"@|https?://|\d{7}", line)
+                    and re.search(r"\b(built|developed|implemented|led|designed|created|improved)\b", line, re.I)), "")
+    seen = set()
+    questions = []
+    for i in range(count):
+        category, topic, default = plan[i % len(plan)]
+        text = generated[i] if i < len(generated) else None
+        points = alternatives = None
+        if kind == "technical" and isinstance(text, dict):
+            points = technical_grading.valid_points(text.get("points"))
+            alternatives = technical_grading.valid_points(text.get("alternatives"))
+            text = text.get("question")
+            if isinstance(text, str) and "?" in text:
+                if "[SKILL]" not in text:
+                    text += " Use [SKILL] as context."
+                if "[ROLE]" in default and "[ROLE]" not in text:
+                    text += " Consider the role of [ROLE]."
+        if kind == "hr":
+            text = _hr_prompt(text, default)
+        valid = (isinstance(text, str) and 15 <= len(text) <= 500 and "?" in text
+                 and text.strip().lower() not in seen
+                 and not re.search(r"[\[\]{}]", text.replace("[SKILL]", "").replace("[ROLE]", ""))
+                 and all(slot in text for slot in ("[SKILL]", "[ROLE]") if slot in default))
+        if not valid:
+            text = default
+            if i >= len(plan):
+                text = f"Use a different example for scenario {i + 1}. " + text
+        seen.add(text.strip().lower())
+        template = text.strip()
+        text = text.strip().replace("[SKILL]", choices[i % len(choices)]).replace(
+            "[ROLE]", ctx.job_title or "this role")
+        if example and topic in {"project", "teamwork"}:
+            text += f' You can draw on this resume example if relevant: "{example}"'
+        questions.append((category, dict(
+            question_text=text, template=template, generated_by="llm" if valid else "fallback",
+            reference_points=points if valid else None, alternatives=alternatives,
+            notice=None if valid else "Using a local practice question for this topic.")))
+    ctx.model_used = model if any(q["generated_by"] == "llm" for _, q in questions) else "local"
+    ctx.used_fallback = any(q["generated_by"] == "fallback" for _, q in questions)
+    return questions
+
+
+def evaluate_round(ctx, question, answer, kind):
+    """Score visible evidence rather than claiming to verify factual accuracy."""
+    guide = (getattr(question, "evaluation", None) or {}).get("reference_points")
+    points = technical_grading.valid_points(guide)
+    if kind == "technical" and points:
+        result = technical_grading.grade(answer, points, question.evaluation.get("alternatives"))
+        if result is not None:
+            return result
+    words = _tokens(answer)
+    stop = set("the with this that you your and for how why what would can did has are from which have about when".split())
+    focus = (_tokens(question.question_text.split(" You can draw")[0]) - stop) & words
+    skills = [s for s in ctx.profile_skills + ctx.job_skills + ctx.matched_skills
+              if _has_skill(answer, s) and _has_skill(question.question_text, s)]
+    topic = _ROUNDS[kind][question.question_index % len(_ROUNDS[kind])][1]
+    meaningful = len(words - stop) >= 5 and words != _tokens(question.question_text)
+
+    def mentions(pattern):
+        return bool(re.search(pattern, answer, re.I))
+
+    criteria = [
+        (bool(focus or skills), "Connects to the question or role", "Address the specific topic in your opening sentence."),
+        (mentions(r"\b(project|example|during|team|client|when|at work|internship|scenario|system|service|app)\b"),
+         "Provides context", "Describe a concrete situation or example."),
+        (mentions(r"\b(i|we|my|implemented|built|chose|used|created|designed|tested|first)\b"),
+         "Identifies an action", "Explain your own actions step by step."),
+    ]
+    if kind == "hr":
+        cues = {
+            "introduction": ("experience|background|study|student|graduate|work|role", "Relate your background to the role."),
+            "strength": ("strength|good at|excel|helped|skill", "Name a strength and how you used it."),
+            "weakness": ("improv|learn|practic|feedback|working on", "Describe a habit you are changing."),
+            "goals": ("goal|plan|year|aim|grow|want", "Give a career goal with a timeframe."),
+            "teamwork": ("collaborat|team|together|support|help", "Explain how you supported a teammate."),
+            "conflict": ("listen|agree|discuss|compromise|resolv", "Describe how you listened and reached agreement."),
+            "pressure": ("prioriti|urgent|deadline|communicat", "Explain your priority rule and who you informed."),
+            "feedback": ("feedback|chang|learn|adapt", "Show how feedback changed your approach."),
+        }
+        pattern, tip = cues[topic]
+        on_topic = mentions(pattern)
+        criteria.append((on_topic, "Addresses " + topic, tip))
+    else:
+        concepts = {
+            "fundamentals": ("feature|function|class|method|type|library|module|object|interface|syntax|example",
+                             "Explain a specific feature and give a short example of how it works."),
+            "project": ("implement|built|develop|deploy|integrat|project", "Name a component you built and its role."),
+            "debugging": ("debug|log|trace|reproduc|isolat|breakpoint|profil|diagnos",
+                          "Describe how to reproduce the failure and narrow it down using logs or a trace."),
+            "design": ("trade.off|alternativ|versus|compared|instead|cost|complexity|design",
+                       "Compare two options and explain the constraint that determines your choice."),
+            "performance": ("profil|latency|throughput|benchmark|bottleneck|memory|time complexity",
+                            "Give a baseline measurement and explain how you would benchmark the change."),
+            "testing": ("assert|test|mock|boundar|edge case|fixture", "Give a test input and its expected result."),
+            "integration": ("compatib|version|rollback|migrat|deploy|interface|integrat|api",
+                            "Explain how to preserve compatibility during deployment."),
+            "reliability": ("recover|monitor|retry|rollback|alert|backup|failover|timeout",
+                            "Name a failure signal and explain the recovery procedure."),
+        }
+        pattern, tip = concepts[topic]
+        on_topic = mentions(pattern)
+        criteria[0] = (bool(on_topic and (focus or skills)), "Addresses " + topic, tip)
+        criteria.append((mentions(r"because|instead|trade.off|complexity|compared|alternative|reason|therefore|so that"),
+                         "Explains reasoning", "Compare alternatives and justify your choice."))
+    criteria.append((mentions(r"\d|result|outcome|improv|reduc|learn|measur|test|verif|monitor|metric|achiev"),
+                     "Mentions verification or impact", "State a measurable result or how you would verify success."))
+    if not on_topic and not focus:
+        meaningful = False
+    strengths = [label for ok, label, _ in criteria if meaningful and ok]
+    gaps = [tip for ok, _, tip in criteria if not meaningful or not ok]
+    if not on_topic:
+        gaps = [tip] + [item for item in gaps if item != tip]
+    return {
+        "score": 2 * len(strengths),
+        "strengths": strengths,
+        "weaknesses": gaps,
+        "missing_points": [],
+        "generated_by": "fallback",
+        "correctness": f"{len(strengths)} of 5 response criteria demonstrated.",
+        "feedback": (f"Try again with a focus on {topic}. " + gaps[0] if gaps else
+                     "Try a second example and discuss what you would change."),
+        "expected_answer": " ".join(points) if points and kind == "technical" else None,
+        "notice": ("Local reference check unavailable. Score measures answer structure only."
+                   if kind == "technical" else "Scored locally for relevance, structure and evidence."),
+    }
+
+
+def round_report(ctx, pairs, kind):
+    result = fallback_report(ctx, pairs)
+    result["notice"] = "Local practice score based on submitted answers only. Each answer has equal weight."
+    if kind == "technical" and pairs:
+        checked = sum(p.get("method") == "local_nli" for p in pairs)
+        result["notice"] = (
+            f"{checked} of {len(pairs)} answers compared locally with Gemini references. "
+            "Each submitted answer counts equally. Scores are practice estimates."
+        )
+        if checked < len(pairs):
+            result["notice"] += " Answers without a reference check use the structure rubric."
+    reviewed = sum(p.get("method") == "gemini_voice" for p in pairs)
+    if reviewed:
+        result["generated_by"] = "llm"
+        result["notice"] = (f"Gemini graded {reviewed} of {len(pairs)} submitted transcripts. "
+                            "Other answers use local estimates. Each answer counts equally.")
+    tips = list(dict.fromkeys(tip for pair in sorted(pairs, key=lambda x: x["score"])
+                             for tip in pair["weaknesses"][:2]))
+    result["recommended_topics"] = (tips + (ctx.missing_skills if kind == "technical" else []))[:5] or [
+        "Practice a concise second example for each question."]
+    result["summary"] = f"Answered {len(pairs)} questions. Review your responses and practice the suggested improvements."
+    return result

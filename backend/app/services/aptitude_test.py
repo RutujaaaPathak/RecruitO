@@ -15,28 +15,52 @@ only ever returns the four options plus the candidate's own selection. Scoring
 happens entirely backend-side at submission, or automatically when the timer
 expires (backend-enforced deadline = ``started_at + time_limit_minutes``).
 """
+import logging
 import os
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+from app.config import AISettings, ai_settings
 from app.models import (
     AssessmentStatusEnum,
     AptitudeAnswer,
     AptitudeQuestion,
     AptitudeTest,
 )
-from app.services import llm_client
-from app.services.mock_interview import build_context_section
+from app.services.ai.provider import (
+    AIError,
+    AIUnavailableError,
+    build_ai_provider,
+)
 from app.services.mcq_assessment import (
     compute_results as _compute_results,
     expires_at as _expires_at,
     is_expired as _is_expired,
 )
 
+logger = logging.getLogger(__name__)
+
 # Question rotation, in this exact order for every test.
 CATEGORIES = ["quantitative", "logical_reasoning", "verbal"]
 
-# A common practice test targets one section; "mixed" spans all three.
+# Technical MCQ practice reuses the same persisted test/question/answer tables.
+# The topic is stored in ``section``; ``practice_type`` keeps the two categories
+# distinct so a mixed aptitude test and a mixed technical test never collide.
+TECHNICAL_TOPICS = [
+    "python",
+    "java",
+    "c_cpp",
+    "dbms_sql",
+    "operating_systems",
+    "computer_networks",
+    "dsa",
+    "oop",
+    "web_development",
+]
+PRACTICE_TYPES = ("aptitude", "technical")
+DIFFICULTIES = ("easy", "medium", "hard")
+
+# A common practice test targets one section; "mixed" spans all sections.
 MIXED = "mixed"
 SECTIONS = list(CATEGORIES)
 VALID_SECTIONS = SECTIONS + [MIXED]
@@ -50,6 +74,15 @@ OPTION_COUNT = 4
 FALLBACK_NOTICE = (
     "The AI model is unavailable right now, so these questions come from a "
     "deterministic fallback question bank."
+)
+
+PARTIAL_BANK_NOTICE = (
+    "Some questions were supplemented from the built-in question bank."
+)
+
+INVALID_AI_NOTICE = (
+    "The AI model returned no usable questions, so the built-in question bank "
+    "was used."
 )
 
 EXPIRY_NOTICE = (
@@ -73,7 +106,22 @@ GROUNDING RULES — follow them without exception:
 4. options: exactly 4 DIFFERENT, succinct and plausible options (a few words each).
 5. correct_index: the 0-based index into options of the SINGLE correct option;
    it MUST match the option text exactly.
-6. Output ONLY the JSON object — no preamble, no numbering, no explanation."""
+ 6. Output ONLY the JSON object — no preamble, no numbering, no explanation."""
+
+TECHNICAL_SYSTEM_PROMPT = """You are a senior technical interviewer inside RecruitO. Your ONLY job is to
+generate multiple-choice technical screening questions. Respond with ONLY valid
+JSON in this exact shape:
+{"questions": [{"category": string, "question": string, "options": [string], "correct_index": int}]}
+
+GROUNDING RULES — follow them without exception:
+1. category MUST be one of: python, java, c_cpp, dbms_sql, operating_systems,
+   computer_networks, dsa, oop, web_development.
+2. Ask practical, unambiguous questions appropriate to the requested topic and
+   difficulty. Do not ask about the candidate's personal data.
+3. options: exactly 4 DIFFERENT, succinct and plausible options.
+4. correct_index: the 0-based index into options of the SINGLE correct option;
+   it MUST match the option text exactly.
+5. Output ONLY the JSON object — no preamble, no numbering, no explanation."""
 
 
 # ---------------------------------------------------------------------------
@@ -106,16 +154,64 @@ def pass_threshold() -> int:
     return _clamp(raw, DEFAULT_PASS_PERCENTAGE, 1, 100)
 
 
-def category_for_index(index: int) -> str:
+def category_for_index(index: int, practice_type: str = "aptitude") -> str:
     """Rotating category for a zero-based question index (round-robin)."""
-    return CATEGORIES[index % len(CATEGORIES)]
+    topics = CATEGORIES if practice_type != "technical" else TECHNICAL_TOPICS
+    return topics[index % len(topics)]
 
 
-def normalize_section(value: Any) -> str:
-    """Coerce arbitrary input to a valid section ("mixed" is the default)."""
+def normalize_practice_type(value: Any) -> str:
+    """Coerce input to one of the two supported practice categories."""
+    raw = _coerce_str(value).lower().replace(" ", "_").replace("-", "_")
+    if raw in ("technical", "technical_mcq", "tech", "mcq"):
+        return "technical"
+    return "aptitude"
+
+
+def normalize_difficulty(value: Any) -> str:
+    """Coerce input to a difficulty filter; "mixed" allows all levels."""
+    raw = _coerce_str(value).lower().replace(" ", "_").replace("-", "_")
+    return raw if raw in DIFFICULTIES else MIXED
+
+
+def normalize_section(value: Any, practice_type: str = "aptitude") -> str:
+    """Coerce arbitrary input to a valid section/topic for the practice type."""
     raw = _coerce_str(value).lower().replace(" ", "_").replace("-", "_")
     if raw in ("", "mixed", "all", "full", "common", "both"):
         return MIXED
+    if normalize_practice_type(practice_type) == "technical":
+        aliases = {
+            "python": "python",
+            "py": "python",
+            "java": "java",
+            "c": "c_cpp",
+            "cpp": "c_cpp",
+            "c++": "c_cpp",
+            "c_and_cpp": "c_cpp",
+            "c_cpp": "c_cpp",
+            "dbms": "dbms_sql",
+            "sql": "dbms_sql",
+            "dbms_sql": "dbms_sql",
+            "database": "dbms_sql",
+            "os": "operating_systems",
+            "operating_system": "operating_systems",
+            "operating_systems": "operating_systems",
+            "networks": "computer_networks",
+            "networking": "computer_networks",
+            "computer_network": "computer_networks",
+            "computer_networks": "computer_networks",
+            "dsa": "dsa",
+            "data_structures": "dsa",
+            "algorithms": "dsa",
+            "data_structures_and_algorithms": "dsa",
+            "oop": "oop",
+            "object_oriented": "oop",
+            "object_oriented_programming": "oop",
+            "web": "web_development",
+            "web_development": "web_development",
+            "frontend": "web_development",
+        }
+        return aliases.get(raw, MIXED)
     if raw in ("quantitative", "quant", "math", "arithmetic", "quants"):
         return "quantitative"
     if raw in ("logical_reasoning", "logical", "reasoning", "logic"):
@@ -125,23 +221,43 @@ def normalize_section(value: Any) -> str:
     return MIXED
 
 
-def section_pool(section: str) -> List[Dict[str, Any]]:
-    """Fallback-bank questions available for a single section."""
-    section = normalize_section(section)
+def section_pool(
+    section: str,
+    practice_type: str = "aptitude",
+    difficulty: str = MIXED,
+) -> List[Dict[str, Any]]:
+    """Fallback-bank questions available for one section/topic."""
+    section = normalize_section(section, practice_type)
+    bank = (
+        _TECHNICAL_FALLBACK_BANK
+        if normalize_practice_type(practice_type) == "technical"
+        else _FALLBACK_BANK
+    )
+    difficulty = normalize_difficulty(difficulty)
+    if difficulty != MIXED:
+        bank = [q for q in bank if q.get("difficulty", "medium") == difficulty] or bank
     if section == MIXED:
-        return list(_FALLBACK_BANK)
-    pool = [q for q in _FALLBACK_BANK if q["category"] == section]
-    return pool or list(_FALLBACK_BANK)
+        return list(bank)
+    pool = [q for q in bank if q["category"] == section]
+    return pool or list(bank)
 
 
-def section_question_count(section: str) -> int:
-    """Question count for a section: the configured total for "mixed",
-    otherwise capped at the number of distinct bank questions in the section so
-    a section quiz never repeats a question."""
-    section = normalize_section(section)
-    if section == MIXED:
-        return question_count()
-    return max(1, min(question_count(), len(section_pool(section))))
+def section_question_count(
+    section: str,
+    practice_type: str = "aptitude",
+    requested_count: int | None = None,
+    difficulty: str = MIXED,
+) -> int:
+    """Question count for a section, capped at the available bank size."""
+    section = normalize_section(section, practice_type)
+    configured = (
+        question_count()
+        if requested_count is None
+        else _clamp(str(requested_count), DEFAULT_QUESTION_COUNT, 5, 50)
+    )
+    if section == MIXED or practice_type == "technical":
+        return configured
+    return max(1, min(configured, len(section_pool(section, practice_type, difficulty))))
 
 
 # ---------------------------------------------------------------------------
@@ -163,8 +279,7 @@ def is_expired(test: AptitudeTest, now: Optional[datetime] = None) -> bool:
 # ---------------------------------------------------------------------------
 
 def _safe_reason(exc: Exception) -> str:
-    text = str(exc).strip() or type(exc).__name__
-    return text[:300]
+    return type(exc).__name__
 
 
 def _coerce_str(value: Any, fallback: str = "") -> str:
@@ -174,8 +289,19 @@ def _coerce_str(value: Any, fallback: str = "") -> str:
     return text if text else fallback
 
 
-def _coerce_category(value: Any, index: int = 0) -> str:
+def _coerce_category(
+    value: Any,
+    index: int = 0,
+    practice_type: str = "aptitude",
+    section: str = MIXED,
+) -> str:
     cat = _coerce_str(value).lower().replace(" ", "_").replace("-", "_")
+    if normalize_practice_type(practice_type) == "technical":
+        if section != MIXED:
+            return section
+        return normalize_section(cat, "technical") if cat in TECHNICAL_TOPICS else (
+            category_for_index(index, "technical")
+        )
     if cat in ("quantitative", "quant", "math", "arithmetic", "quants"):
         return "quantitative"
     if cat in ("logical_reasoning", "logical", "reasoning", "logic"):
@@ -218,27 +344,40 @@ def _coerce_correct_index(raw: Any) -> Optional[int]:
 # Prompt building
 # ---------------------------------------------------------------------------
 
-def build_generation_prompt(ctx: Any, total: int, section: str = MIXED) -> str:
+def build_generation_prompt(
+    ctx: Any,
+    total: int,
+    section: str = MIXED,
+    practice_type: str = "aptitude",
+    difficulty: str = MIXED,
+) -> str:
     """Compose the prompt that produces ALL questions for one test."""
-    section = normalize_section(section)
+    practice_type = normalize_practice_type(practice_type)
+    section = normalize_section(section, practice_type)
+    categories = CATEGORIES if practice_type == "aptitude" else TECHNICAL_TOPICS
     if section == MIXED:
         scope = (
-            "CATEGORY ROTATION (repeat in this order): "
-            + ", ".join(CATEGORIES)
+            "CATEGORY ROTATION (repeat in this order): " + ", ".join(categories)
         )
     else:
         scope = (
             f"CATEGORY: every question must be '{section}'. Do NOT use any "
             "other category."
         )
-    return f"""SUPPLIED CONTEXT (role only — never factually associate questions with
-the candidate's personal data):
-
-{build_context_section(ctx)}
+    difficulty = normalize_difficulty(difficulty)
+    difficulty_scope = (
+        "All questions must match this difficulty."
+        if difficulty != MIXED
+        else "Use a balanced mix of easy, medium and hard questions."
+    )
+    return f"""Generate independent practice questions without personal context.
+Use distinct question stems. Return only the requested JSON.
 
 NUMBER OF QUESTIONS: {total}
 
 {scope}
+
+DIFFICULTY: {difficulty}. {difficulty_scope}
 
 Now produce the questions JSON."""
 
@@ -247,7 +386,12 @@ Now produce the questions JSON."""
 # LLM response parsing
 # ---------------------------------------------------------------------------
 
-def parse_generation_json(data: Any, total: int) -> List[Dict[str, Any]]:
+def parse_generation_json(
+    data: Any,
+    total: int,
+    practice_type: str = "aptitude",
+    section: str = MIXED,
+) -> List[Dict[str, Any]]:
     """Validate/normalize an LLM batch response into question dicts.
 
     Returns a list of up to ``total`` validated questions shaped like:
@@ -284,7 +428,9 @@ def parse_generation_json(data: Any, total: int) -> List[Dict[str, Any]]:
             continue
         out.append(
             {
-                "category": _coerce_category(item.get("category"), index),
+                "category": _coerce_category(
+                    item.get("category"), index, practice_type, section
+                ),
                 "question": question,
                 "options": options,
                 "correct_index": correct_index,
@@ -414,21 +560,253 @@ _FALLBACK_BANK: List[Dict[str, Any]] = [
 ]
 
 
-def fallback_question_at(index: int, section: str = MIXED) -> Dict[str, Any]:
+_TECHNICAL_FALLBACK_BANK: List[Dict[str, Any]] = [
+    {
+        "category": "python",
+        "difficulty": "easy",
+        "question": "Which keyword defines a function in Python?",
+        "options": ["def", "function", "func", "lambda"],
+        "correct_index": 0,
+    },
+    {
+        "category": "python",
+        "difficulty": "medium",
+        "question": "What is the result of [x * 2 for x in range(4)]?",
+        "options": ["[2, 4, 6, 8]", "[0, 2, 4, 6]", "[1, 2, 3, 4]", "[0, 1, 2, 3]"],
+        "correct_index": 1,
+    },
+    {
+        "category": "python",
+        "difficulty": "hard",
+        "question": "What does the @staticmethod decorator do?",
+        "options": [
+            "Binds the method to the instance",
+            "Makes the method callable on the class without instance binding",
+            "Prevents the method from being overridden",
+            "Caches the method result",
+        ],
+        "correct_index": 1,
+    },
+    {
+        "category": "java",
+        "difficulty": "easy",
+        "question": "Which keyword declares a class in Java?",
+        "options": ["struct", "class", "interface", "object"],
+        "correct_index": 1,
+    },
+    {
+        "category": "java",
+        "difficulty": "medium",
+        "question": "Which standard collection preserves insertion order?",
+        "options": ["HashMap", "TreeMap", "LinkedHashMap", "HashSet"],
+        "correct_index": 2,
+    },
+    {
+        "category": "java",
+        "difficulty": "hard",
+        "question": "What does 'final' guarantee for a reference variable?",
+        "options": [
+            "The referenced object cannot be modified",
+            "The variable cannot be reassigned to another reference",
+            "The variable is garbage collected immediately",
+            "The variable is visible to all threads",
+        ],
+        "correct_index": 1,
+    },
+    {
+        "category": "c_cpp",
+        "difficulty": "easy",
+        "question": "Which C++ operator allocates memory on the heap?",
+        "options": ["malloc", "new", "alloc", "heap"],
+        "correct_index": 1,
+    },
+    {
+        "category": "c_cpp",
+        "difficulty": "medium",
+        "question": "Which header declares malloc and free in C?",
+        "options": ["stdio.h", "stdlib.h", "string.h", "math.h"],
+        "correct_index": 1,
+    },
+    {
+        "category": "c_cpp",
+        "difficulty": "hard",
+        "question": "Why does a polymorphic base class need a virtual destructor?",
+        "options": [
+            "To allow operator overloading",
+            "To safely delete derived objects through a base pointer",
+            "To make the class abstract",
+            "To enable multiple inheritance",
+        ],
+        "correct_index": 1,
+    },
+    {
+        "category": "dbms_sql",
+        "difficulty": "easy",
+        "question": "Which SQL clause filters rows before grouping?",
+        "options": ["HAVING", "WHERE", "ORDER BY", "LIMIT"],
+        "correct_index": 1,
+    },
+    {
+        "category": "dbms_sql",
+        "difficulty": "medium",
+        "question": "What does a PRIMARY KEY constraint enforce?",
+        "options": [
+            "Uniqueness and non-null values",
+            "Only uniqueness",
+            "Referential integrity",
+            "Automatic sorting",
+        ],
+        "correct_index": 0,
+    },
+    {
+        "category": "dbms_sql",
+        "difficulty": "hard",
+        "question": "Which normal form removes transitive dependencies?",
+        "options": ["1NF", "2NF", "3NF", "BCNF only"],
+        "correct_index": 2,
+    },
+    {
+        "category": "operating_systems",
+        "difficulty": "easy",
+        "question": "Which scheduling algorithm runs the shortest available job next?",
+        "options": ["FCFS", "SJF", "Round Robin", "Priority"],
+        "correct_index": 1,
+    },
+    {
+        "category": "operating_systems",
+        "difficulty": "medium",
+        "question": "Which page replacement algorithm can suffer Belady's anomaly?",
+        "options": ["LRU", "FIFO", "Optimal", "Clock"],
+        "correct_index": 1,
+    },
+    {
+        "category": "operating_systems",
+        "difficulty": "hard",
+        "question": "Which deadlock condition means processes wait in a closed chain?",
+        "options": [
+            "Mutual exclusion",
+            "Hold and wait",
+            "No preemption",
+            "Circular wait",
+        ],
+        "correct_index": 3,
+    },
+    {
+        "category": "computer_networks",
+        "difficulty": "easy",
+        "question": "Which transport protocol provides reliable, ordered delivery?",
+        "options": ["UDP", "TCP", "IP", "ICMP"],
+        "correct_index": 1,
+    },
+    {
+        "category": "computer_networks",
+        "difficulty": "medium",
+        "question": "What is the default port for HTTP?",
+        "options": ["21", "25", "80", "443"],
+        "correct_index": 2,
+    },
+    {
+        "category": "computer_networks",
+        "difficulty": "hard",
+        "question": "Which OSI layer is responsible for routing between networks?",
+        "options": ["Data Link", "Network", "Transport", "Session"],
+        "correct_index": 1,
+    },
+    {
+        "category": "dsa",
+        "difficulty": "easy",
+        "question": "What is the average search complexity in a balanced BST?",
+        "options": ["O(1)", "O(log n)", "O(n)", "O(n log n)"],
+        "correct_index": 1,
+    },
+    {
+        "category": "dsa",
+        "difficulty": "medium",
+        "question": "Which sorting algorithm is stable when implemented conventionally?",
+        "options": ["Quicksort", "Heapsort", "Merge sort", "Selection sort"],
+        "correct_index": 2,
+    },
+    {
+        "category": "dsa",
+        "difficulty": "hard",
+        "question": "What is quicksort's worst-case time complexity with poor pivots?",
+        "options": ["O(n)", "O(n log n)", "O(n²)", "O(log n)"],
+        "correct_index": 2,
+    },
+    {
+        "category": "oop",
+        "difficulty": "easy",
+        "question": "What is the bundling of data and methods into one unit called?",
+        "options": ["Inheritance", "Encapsulation", "Polymorphism", "Abstraction"],
+        "correct_index": 1,
+    },
+    {
+        "category": "oop",
+        "difficulty": "medium",
+        "question": "Which principle lets a derived object substitute for its base type?",
+        "options": [
+            "Open/Closed Principle",
+            "Liskov Substitution Principle",
+            "Dependency Inversion",
+            "Single Responsibility",
+        ],
+        "correct_index": 1,
+    },
+    {
+        "category": "oop",
+        "difficulty": "hard",
+        "question": "What is late binding of a method call to its implementation called?",
+        "options": ["Static dispatch", "Dynamic dispatch", "Overloading", "Shadowing"],
+        "correct_index": 1,
+    },
+    {
+        "category": "web_development",
+        "difficulty": "easy",
+        "question": "Which HTTP method retrieves a resource without modifying it?",
+        "options": ["POST", "PUT", "GET", "DELETE"],
+        "correct_index": 2,
+    },
+    {
+        "category": "web_development",
+        "difficulty": "medium",
+        "question": "Which CSS declaration enables flexbox layout?",
+        "options": ["display: flex", "position: flex", "layout: flex", "float: flex"],
+        "correct_index": 0,
+    },
+    {
+        "category": "web_development",
+        "difficulty": "hard",
+        "question": "What does the browser same-origin policy primarily restrict?",
+        "options": [
+            "CSS animations across tabs",
+            "Cross-origin reads of DOM and script data",
+            "HTTP caching",
+            "Image compression",
+        ],
+        "correct_index": 1,
+    },
+]
+
+
+def fallback_question_at(
+    index: int,
+    section: str = MIXED,
+    practice_type: str = "aptitude",
+    difficulty: str = MIXED,
+) -> Dict[str, Any]:
     """Deterministic bank question for a zero-based index.
 
-    Mixed tests rotate across the three categories; a single-section test draws
-    only from that section's questions (cycling if the section is exhausted).
+    Mixed tests rotate across all categories; a single-section test draws only
+    from that section's questions (cycling if the section is exhausted).
     """
-    section = normalize_section(section)
+    practice_type = normalize_practice_type(practice_type)
+    section = normalize_section(section, practice_type)
     if section == MIXED:
-        item = dict(_FALLBACK_BANK[index % len(_FALLBACK_BANK)])
-        item["category"] = category_for_index(index)
-    else:
-        pool = section_pool(section)
-        item = dict(pool[index % len(pool)])
-        item["category"] = section
-    return item
+        categories = TECHNICAL_TOPICS if practice_type == "technical" else CATEGORIES
+        section = category_for_index(index, practice_type)
+        index //= len(categories)
+    pool = section_pool(section, practice_type, difficulty)
+    return dict(pool[index % len(pool)])
 
 
 # ---------------------------------------------------------------------------
@@ -440,12 +818,18 @@ def generate_questions(
     total: int,
     section: str = MIXED,
     llm_call=None,
+    provider=None,
+    practice_type: str = "aptitude",
+    difficulty: str = MIXED,
 ) -> Dict[str, Any]:
     """Generate exactly ``total`` question dicts; returns metadata too.
 
     ``section`` is "mixed" (all three categories) or a single category. LLM
     output is filtered to the section; any shortfall is padded from the
-    deterministic bank so the test is always full.
+    deterministic bank so the test is always full. Unless an explicit
+    ``llm_call`` is supplied for tests, generation uses the configured
+    configured Gemini provider when available, otherwise the AI stack used by
+    company assessment generation.
 
     Result shape:
     {
@@ -454,20 +838,94 @@ def generate_questions(
       "generated_by": "llm" | "mixed" | "fallback",
       "used_fallback": bool,
       "notice": Optional[str],
+      "model_used": str,
     }
     """
-    section = normalize_section(section)
-    if llm_call is None:
-        llm_call = llm_client.generate_json
-
-    parsed: List[Dict[str, Any]] = []
+    practice_type = normalize_practice_type(practice_type)
+    section = normalize_section(section, practice_type)
+    difficulty = normalize_difficulty(difficulty)
+    settings = ai_settings()
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if key and provider is None and llm_call is None:
+        settings = AISettings(
+            provider="openai_compatible",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip(),
+            api_key=key, timeout_seconds=60, max_retries=0,
+        )
     notice: Optional[str] = None
+    owns_provider = provider is None
+    if provider is None and llm_call is None:
+        try:
+            provider = build_ai_provider(settings)
+        except Exception as exc:
+            logger.warning(
+                "aptitude_ai_provider_init_failed provider=%s model=%s: %s",
+                settings.provider,
+                settings.model,
+                _safe_reason(exc),
+            )
+            notice = f"{FALLBACK_NOTICE} ({_safe_reason(exc)})"
+            provider = None
+    else:
+        notice = None
+
+    def _configured_llm_call(prompt: str, system: str | None = None) -> Dict[str, Any]:
+        return provider.generate_json(
+            [
+                {"role": "system", "content": system or "Reply in JSON only."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+        )
+
+    if llm_call is None and provider is not None:
+        llm_call = _configured_llm_call
+
+    system_prompt = (
+        TECHNICAL_SYSTEM_PROMPT
+        if practice_type == "technical"
+        else APTITUDE_SYSTEM_PROMPT
+    )
+    parsed: List[Dict[str, Any]] = []
     try:
-        prompt = build_generation_prompt(ctx, total, section)
-        raw = llm_call(prompt, system=APTITUDE_SYSTEM_PROMPT)
-        parsed = parse_generation_json(raw, total)
-    except Exception as exc:  # noqa: BLE001 - degrade gracefully, like mock interview
+        prompt = build_generation_prompt(
+            ctx, total, section, practice_type, difficulty
+        )
+        if llm_call is None:
+            raise AIUnavailableError("No provider configured")
+        raw = llm_call(prompt, system=system_prompt)
+        parsed = parse_generation_json(raw, total, practice_type, section)
+    except AIUnavailableError as exc:
+        logger.warning(
+            "aptitude_ai_unavailable provider=%s model=%s base_url=%s: %s",
+            settings.provider,
+            settings.model,
+            settings.base_url,
+            _safe_reason(exc),
+        )
         notice = f"{FALLBACK_NOTICE} ({_safe_reason(exc)})"
+    except AIError as exc:
+        logger.warning(
+            "aptitude_ai_generation_failed provider=%s model=%s: %s",
+            settings.provider,
+            settings.model,
+            _safe_reason(exc),
+        )
+        notice = (
+            "AI question generation failed; used the built-in question bank. "
+            f"({_safe_reason(exc)})"
+        )
+    except Exception as exc:  # noqa: BLE001 - degrade gracefully, like mock interview
+        logger.warning(
+            "aptitude_ai_unexpected_error provider=%s model=%s",
+            settings.provider,
+            settings.model,
+        )
+        notice = f"{FALLBACK_NOTICE} ({_safe_reason(exc)})"
+    finally:
+        if owns_provider and provider is not None:
+            provider.close()
 
     # A single-section quiz keeps only that section's LLM questions.
     if section != MIXED and parsed:
@@ -486,10 +944,12 @@ def generate_questions(
 
     # Pad any shortfall from the deterministic bank so the test is always full.
     for index in range(len(questions), total):
-        fq = fallback_question_at(index, section)
+        fq = fallback_question_at(index, section, practice_type, difficulty)
         fq["question_index"] = index
         fq["generated_by"] = "fallback"
-        fq["notice"] = notice or FALLBACK_NOTICE
+        fq["notice"] = notice or (
+            PARTIAL_BANK_NOTICE if llm_count else INVALID_AI_NOTICE
+        )
         fq["correct_index"] = int(fq["correct_index"])
         questions.append(fq)
 
@@ -505,6 +965,7 @@ def generate_questions(
         "generated_by": generated_by,
         "used_fallback": any(q["generated_by"] == "fallback" for q in questions),
         "notice": notice,
+        "model_used": getattr(provider, "model", settings.model) if llm_count else "none",
     }
 
 

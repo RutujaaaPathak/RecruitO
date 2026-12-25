@@ -180,7 +180,7 @@ def test_env_configuration_parses_and_clamps(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_question_bank_is_valid():
-    assert len(QUESTION_BANK) >= 4
+    assert len(QUESTION_BANK) >= 30
     titles = set()
     for problem in QUESTION_BANK:
         assert problem["title"]
@@ -637,7 +637,7 @@ def test_docker_create_failure_attempts_container_removal(monkeypatch):
     monkeypatch.setattr(ce, "_run_cli", fake_run_cli)
     try:
         result = ce.execute_code(
-            "python", "print('hi')", [{"input": "", "expected": "hi"}]
+            "python", "print('hi')", [{"input": "", "expected": "hi"}], time_limit=0.5
         )
     finally:
         ce._env_checked = False
@@ -652,10 +652,72 @@ def test_docker_create_failure_attempts_container_removal(monkeypatch):
     assert any(c[3] == name for c in rm_calls)
 
 
-_MISSING_TOOLS = __import__("shutil").which("javac") is None, __import__("shutil").which("g++") is None
 
 
-@pytest.mark.skipif(_MISSING_TOOLS[0], reason="javac not installed")
+def test_single_launch_limits_and_cleanup(monkeypatch, tmp_path):
+    import app.services.code_executor as ce
+    calls = []
+    def failed(args, **kwargs):
+        calls.append(args)
+        raise OSError("simulated launcher failure")
+    monkeypatch.setattr(ce, "_ensure_environment", lambda: None)
+    monkeypatch.setattr(ce.subprocess, "Popen", failed)
+    monkeypatch.setattr(ce, "_run_cli", lambda args, **kwargs: calls.append(args))
+    result = ce._docker_exec("true", str(tmp_path), str(tmp_path), 256, 5)
+    assert result[2] == -1 and len(calls) == 2
+    run, cleanup = calls
+    assert run[:2] == ["docker", "run"] and "--read-only" in run and "--rm" in run
+    assert run[run.index("--network")+1] == "none"
+    assert run[run.index("--user")+1] == "1000:1000"
+    assert all(k in run for k in ("--cpus","--pids-limit","--memory","--memory-swap","--ulimit"))
+    assert cleanup == ["docker","rm","-f",run[3]]
+
+
+@pytest.mark.parametrize("lang", ["java","cpp"])
+def test_execute_compile_timeout_is_infrastructure_failure(monkeypatch, lang):
+    import app.services.code_executor as ce
+    monkeypatch.setattr(ce,"_ensure_environment",lambda: None)
+    def deadline(command,workspace,scratch,memory,timeout):
+        assert timeout == 15
+        return "", "Time limit exceeded", -1, 15000, True
+    monkeypatch.setattr(ce,"_docker_exec",deadline)
+    result = ce.execute_code(lang,"source",[{"input":"","expected":""}],time_limit=1)
+    assert result.error and not result.compile_error
+
+
+def test_execute_scope_and_expiry(monkeypatch,tmp_path):
+    import app.services.code_executor as ce
+    from collections import OrderedDict
+    from time import monotonic
+    monkeypatch.setattr(ce,"_image_id","fixture")
+    monkeypatch.setattr(ce,"_builds",OrderedDict())
+    compiled = []
+    def compiler(workspace,scratch,memory,deadline):
+        compiled.append(1)
+        folder=Path(scratch)/"classes"
+        folder.mkdir()
+        (folder/"Main.class").write_bytes(b"original")
+        return True,"",1
+    monkeypatch.setattr(ce,"_compile_java",compiler)
+    for i,(scope,source) in enumerate([((1,2,3),"a"),((1,2,3),"a"),((2,2,3),"a"),
+                                        ((1,2,3),"b"),((1,2,4),"a"),((1,2,3),"a")]):
+        if i==5:
+            key = next(iter(ce._builds))
+            ce._builds[key]=(monotonic()-1,ce._builds[key][1])
+        scratch=tmp_path/str(i)
+        scratch.mkdir()
+        ce._build("java",source,str(tmp_path),str(scratch),256,scope)
+        artifact = scratch/"classes"/"Main.class"
+        assert artifact.read_bytes()==b"original"
+        artifact.write_bytes(b"modified")
+    assert len(compiled)==5
+
+
+def test_execute_inner_deadline():
+    result=execute_code("python","while True: pass",[{"input":"","expected":""}],time_limit=3)
+    assert result.test_results[0].status=="timeout"
+
+
 def test_execute_java_two_sum():
     code = "\n".join(
         [
@@ -664,9 +726,9 @@ def test_execute_java_two_sum():
             "  public static void main(String[] args) {",
             "    Scanner sc = new Scanner(System.in);",
             "    int n = sc.nextInt();",
-            "    int target = sc.nextInt();",
             "    int[] a = new int[n];",
             "    for (int i = 0; i < n; i++) a[i] = sc.nextInt();",
+            "    int target = sc.nextInt();",
             "    for (int i = 0; i < n; i++)",
             "      for (int k = i + 1; k < n; k++)",
             '        if (a[i] + a[k] == target) { System.out.println(i + " " + k); return; }',
@@ -674,33 +736,32 @@ def test_execute_java_two_sum():
             "}",
         ]
     )
-    cases = [{"input": "3\n1 2 3\n5", "expected": "0 2"}]
+    cases = [{"input": "3\n1 2 3\n5", "expected": "1 2"}]
     result = execute_code("java", code, cases)
     assert [r.status for r in result.test_results] == ["passed"]
 
 
-@pytest.mark.skipif(_MISSING_TOOLS[1], reason="g++ not installed")
 def test_execute_cpp_two_sum():
     code = "\n".join(
         [
             "#include <bits/stdc++.h>",
             "using namespace std;",
             "int main() {",
-            "  int n, target; cin >> n >> target;",
+            "  int n, target; cin >> n;",
             "  vector<int> a(n);",
             "  for (int i = 0; i < n; i++) cin >> a[i];",
+            "  cin >> target;",
             "  for (int i = 0; i < n; i++)",
             "    for (int k = i + 1; k < n; k++)",
             "      if (a[i] + a[k] == target) { cout << i << ' ' << k << '\\n'; return 0; }",
             "}",
         ]
     )
-    cases = [{"input": "3\n1 2 3\n5", "expected": "0 2"}]
+    cases = [{"input": "3\n1 2 3\n5", "expected": "1 2"}]
     result = execute_code("cpp", code, cases)
     assert [r.status for r in result.test_results] == ["passed"]
 
 
-@pytest.mark.skipif(_MISSING_TOOLS[0], reason="javac not installed")
 def test_execute_java_compile_error():
     cases = [{"input": "", "expected": ""}]
     result = execute_code("java", "public class Main { not java }", cases)
@@ -708,7 +769,6 @@ def test_execute_java_compile_error():
     assert result.test_results[0].status == "compile_error"
 
 
-@pytest.mark.skipif(_MISSING_TOOLS[1], reason="g++ not installed")
 def test_execute_cpp_compile_error():
     cases = [{"input": "", "expected": ""}]
     result = execute_code("cpp", "int main() { not cpp }", cases)

@@ -16,11 +16,18 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 from app.database import Base
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 
 # pgvector: SQLAlchemy type for the resume-chunk embedding column. Requires the
 # `pgvector` python package + the `vector` PostgreSQL extension.
 from pgvector.sqlalchemy import Vector  # pyrefly: ignore [missing-import]
+
+
+
+def utc_now_naive():
+    """Return UTC for RecruitO's timestamp-without-time-zone columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 # Dimension of the embeddings produced by the All-MiniLM-L6-v2 model shared with
 # the semantic matcher. Columns and migrations must stay in sync with this.
@@ -100,6 +107,41 @@ class AssessmentQuestionTypeEnum(str, enum.Enum):
     coding = "coding"
 
 
+class AssessmentGenerationJobStatusEnum(str, enum.Enum):
+    """Lifecycle of an AI question-generation job."""
+
+    queued = "queued"
+    running = "running"
+    succeeded = "succeeded"
+    partial = "partial"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+class AssessmentQuestionSourceEnum(str, enum.Enum):
+    """How a question entered the company question bank."""
+
+    manual = "manual"
+    ai = "ai"
+
+
+class AssessmentQuestionValidationStatusEnum(str, enum.Enum):
+    """Validation state of a generated or manually authored question."""
+
+    pending = "pending"
+    valid = "valid"
+    invalid = "invalid"
+    needs_review = "needs_review"
+
+
+class AssessmentQuestionReviewStatusEnum(str, enum.Enum):
+    """Company review state gating generated questions before publishing."""
+
+    draft = "draft"
+    approved = "approved"
+    rejected = "rejected"
+
+
 # -----------------------------
 # User Table
 # -----------------------------
@@ -119,7 +161,10 @@ class User(Base):
     category = Column(String, nullable=True)
     skills = Column(JSON, nullable=True, default=list)
     is_active = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    deleted_at = Column(DateTime, nullable=True)
+    account_preferences = Column(JSON, nullable=True)
+    authenticator = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     # One-to-one for company users
     company = relationship(
@@ -185,7 +230,7 @@ class Company(Base):
     about = Column(Text, nullable=True)
     logo_url = Column(String, nullable=True)
     approved = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     user = relationship("User", back_populates="company")
     jobs = relationship(
@@ -221,7 +266,7 @@ class Job(Base):
         default=JobStatusEnum.open,
         nullable=False,
     )
-    posted_on = Column(DateTime, default=datetime.utcnow, nullable=False)
+    posted_on = Column(DateTime, default=utc_now_naive, nullable=False)
 
     company = relationship("Company", back_populates="jobs")
     applications = relationship(
@@ -243,7 +288,7 @@ class Resume(Base):
     stored_path = Column(String, nullable=False)
     extension = Column(String, nullable=True)
     parsed_text = Column(Text, nullable=True)
-    uploaded_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    uploaded_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     user = relationship("User", back_populates="resumes")
     chunks = relationship(
@@ -279,7 +324,7 @@ class ResumeChunk(Base):
     content = Column(Text, nullable=False)
     token_count = Column(Integer, nullable=True)
     embedding = Column(Vector(VECTOR_DIM), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     resume = relationship("Resume", back_populates="chunks")
 
@@ -303,17 +348,24 @@ class Application(Base):
         default=ApplicationStatusEnum.applied,
         nullable=False,
     )
+    hiring_stage = Column(String(60), nullable=True)
     match_score = Column(Integer, nullable=True)  # 0-100 placeholder
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     job = relationship("Job", back_populates="applications")
     user = relationship("User", back_populates="applications")
-    interview = relationship(
-        "Interview",
-        back_populates="application",
-        uselist=False,
-        cascade="all, delete-orphan",
-    )
+    interviews = relationship("Interview", back_populates="application",
+                              cascade="all, delete-orphan", order_by="Interview.id")
+
+    @property
+    def interview(self):
+        return self.interviews[-1] if self.interviews else None
+
+    @interview.setter
+    def interview(self, value):
+        if value is not None and value not in self.interviews:
+            self.interviews.append(value)
+
     mock_interviews = relationship(
         "MockInterview", back_populates="application", cascade="all, delete-orphan"
     )
@@ -334,6 +386,30 @@ class Application(Base):
 # -----------------------------
 # Interview Table
 # -----------------------------
+class InterviewCalendar(Base):
+    __tablename__ = "interview_calendars"
+    __table_args__ = (UniqueConstraint("owner_id","label",name="uq_interview_calendar"),)
+    id = Column(Integer,primary_key=True)
+    owner_id = Column(Integer,ForeignKey("users.id"),nullable=False)
+    label = Column(String(80),nullable=False)
+    rules = Column(JSON,nullable=False)
+    version = Column(Integer,nullable=False,default=1)
+
+
+class InterviewEvent(Base):
+    # Retain IDs independently of subsequent account or application lifecycle changes.
+    __tablename__ = "interview_events"
+    __table_args__ = (UniqueConstraint("actor_id","request_key",name="uq_schedule_retry"),)
+    id = Column(Integer,primary_key=True)
+    actor_id = Column(Integer,nullable=False)
+    interview_id = Column(Integer,index=True)
+    action = Column(String(50),nullable=False)
+    request_key = Column(String(64))
+    digest = Column(String(64))
+    details = Column(JSON,nullable=False)
+    created_at = Column(DateTime,nullable=False,default=utc_now_naive)
+
+
 class Interview(Base):
     __tablename__ = "interviews"
 
@@ -342,13 +418,14 @@ class Interview(Base):
         Integer,
         ForeignKey("applications.id"),
         nullable=False,
-        unique=True,
         index=True,
     )
+    round_number = Column(Integer,nullable=False,default=1,server_default="1")
     job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
     user_id = Column(
         Integer, ForeignKey("users.id"), nullable=False, index=True
     )
+    interview_preferences = Column(JSON, nullable=True)
     scheduled_at = Column(DateTime, nullable=True)
     status = Column(
         Enum(InterviewStatusEnum, name="interviewstatusenum"),
@@ -357,9 +434,14 @@ class Interview(Base):
     )
     notes = Column(Text, nullable=True)
     score = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
-    application = relationship("Application", back_populates="interview")
+    __table_args__ = (
+        Index("uq_active_interview_round",application_id,round_number,unique=True,
+              postgresql_where=status != "cancelled",sqlite_where=status != "cancelled"),
+        Index("ix_interviews_scheduled_at",scheduled_at),
+    )
+    application = relationship("Application", back_populates="interviews")
     job = relationship("Job")
     user = relationship("User")
 
@@ -374,7 +456,7 @@ class EmailOTP(Base):
     email = Column(String, index=True, nullable=False)
     otp = Column(String, nullable=False)
     # Timestamp used for OTP expiry check
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
 
 # -----------------------------
@@ -396,7 +478,7 @@ class PasswordResetToken(Base):
     email = Column(String, index=True, nullable=False)
     token_hash = Column(String, nullable=False)
     expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
 
 # -----------------------------
@@ -420,9 +502,9 @@ class ChatSession(Base):
         Integer, ForeignKey("applications.id"), nullable=True, index=True
     )
     title = Column(String, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     user = relationship("User", back_populates="chat_sessions")
@@ -453,7 +535,7 @@ class ChatMessage(Base):
     sources = Column(JSON, nullable=True)
     model_used = Column(String, nullable=True)
     generated_by = Column(String, nullable=True)  # "llm" | "fallback"
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     session = relationship("ChatSession", back_populates="messages")
 
@@ -489,7 +571,7 @@ class MockInterview(Base):
     )
     # Fixed at creation so the question count is stable across refreshes.
     max_questions = Column(Integer, default=8, nullable=False)
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, default=utc_now_naive, nullable=False)
     completed_at = Column(DateTime, nullable=True)
 
     # Final report (populated when the interview is completed).
@@ -509,9 +591,9 @@ class MockInterview(Base):
     model_used = Column(String, nullable=True)
     used_fallback = Column(Boolean, default=False, nullable=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     user = relationship("User", back_populates="mock_interviews")
@@ -578,7 +660,7 @@ class MockInterviewQuestion(Base):
     evaluation_notice = Column(Text, nullable=True)
     evaluated_at = Column(DateTime, nullable=True)
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     interview = relationship("MockInterview", back_populates="questions")
     video_interview = relationship("VideoInterview", back_populates="questions")
@@ -623,7 +705,7 @@ class McqAssessment(Base):
     )
     total_questions = Column(Integer, default=20, nullable=False)
     time_limit_minutes = Column(Integer, default=20, nullable=False)
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, default=utc_now_naive, nullable=False)
     completed_at = Column(DateTime, nullable=True)
     # True when the test was finalized automatically because the timer ran out.
     expired = Column(Boolean, default=False, nullable=False)
@@ -645,9 +727,9 @@ class McqAssessment(Base):
     model_used = Column(String, nullable=True)
     used_fallback = Column(Boolean, default=False, nullable=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     user = relationship("User", back_populates="mcq_assessments")
@@ -691,7 +773,7 @@ class McqQuestion(Base):
     correct_option_index = Column(Integer, nullable=False)  # server-side only
     generated_by = Column(String, nullable=True)  # "llm" | "fallback"
     notice = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     assessment = relationship("McqAssessment", back_populates="questions")
 
@@ -719,7 +801,7 @@ class McqAnswer(Base):
     )
     selected_option = Column(Integer, nullable=False)  # 0-3
     is_correct = Column(Boolean, nullable=False)  # snapshot at answer time
-    answered_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    answered_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     assessment = relationship("McqAssessment", back_populates="answers")
     question = relationship("McqQuestion")
@@ -754,11 +836,11 @@ class CodingTest(Base):
     score = Column(Integer, nullable=True)
     passed = Column(Boolean, nullable=True)
     pass_percentage = Column(Integer, nullable=False)
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, default=utc_now_naive, nullable=False)
     completed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     user = relationship("User", back_populates="coding_tests")
@@ -805,10 +887,12 @@ class CodingProblem(Base):
     sample_cases = Column(JSON, nullable=False)  # [{"input", "expected"}]
     hidden_cases = Column(JSON, nullable=False)  # server-side only
     time_limit_seconds = Column(Integer, default=5, nullable=False)
+    # New attempts start with known empty usage. Legacy rows remain unknown.
+    guide_usage = Column(JSON, nullable=True, default=lambda: {"views": []})
     supported_languages = Column(
         JSON, nullable=False, default=["python", "java", "cpp"]
     )
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     test = relationship("CodingTest", back_populates="problems")
     submissions = relationship(
@@ -849,9 +933,9 @@ class CodingSubmission(Base):
     execution_time_ms = Column(Integer, nullable=True)
     error_message = Column(Text, nullable=True)
     results = Column(JSON, nullable=True)  # per-case pass/fail detail
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     test = relationship("CodingTest", back_populates="submissions")
@@ -884,8 +968,16 @@ class AptitudeTest(Base):
     application_id = Column(
         Integer, ForeignKey("applications.id"), nullable=True, index=True
     )
-    # "mixed" | "quantitative" | "logical_reasoning" | "verbal".
+    # Practice category. Technical MCQ topics reuse ``section`` so no separate
+    # engine/table is needed; this discriminator keeps the two categories apart.
+    practice_type = Column(
+        String, nullable=False, default="aptitude", server_default="aptitude"
+    )
+    # "mixed" | aptitude section | technical topic.
     section = Column(
+        String, nullable=False, default="mixed", server_default="mixed"
+    )
+    difficulty = Column(
         String, nullable=False, default="mixed", server_default="mixed"
     )
     status = Column(
@@ -895,7 +987,7 @@ class AptitudeTest(Base):
     )
     total_questions = Column(Integer, default=20, nullable=False)
     time_limit_minutes = Column(Integer, default=20, nullable=False)
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, default=utc_now_naive, nullable=False)
     completed_at = Column(DateTime, nullable=True)
     # True when the test was finalized automatically because the timer ran out.
     expired = Column(Boolean, default=False, nullable=False)
@@ -917,9 +1009,9 @@ class AptitudeTest(Base):
     model_used = Column(String, nullable=True)
     used_fallback = Column(Boolean, default=False, nullable=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     user = relationship("User", back_populates="aptitude_tests")
@@ -963,7 +1055,7 @@ class AptitudeQuestion(Base):
     correct_option_index = Column(Integer, nullable=False)  # server-side only
     generated_by = Column(String, nullable=True)  # "llm" | "fallback"
     notice = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     test = relationship("AptitudeTest", back_populates="questions")
     answers = relationship(
@@ -994,7 +1086,7 @@ class AptitudeAnswer(Base):
     )
     selected_option = Column(Integer, nullable=False)  # 0-3
     is_correct = Column(Boolean, nullable=False)  # snapshot at answer time
-    answered_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    answered_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     test = relationship("AptitudeTest", back_populates="answers")
     question = relationship("AptitudeQuestion", back_populates="answers")
@@ -1051,11 +1143,11 @@ class VideoInterview(Base):
     report_generated_by = Column(String, nullable=True)  # "llm" | "fallback"
     report_notice = Column(Text, nullable=True)
 
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, default=utc_now_naive, nullable=False)
     ended_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     user = relationship("User", back_populates="video_interviews")
@@ -1105,7 +1197,7 @@ class Notification(Base):
     message = Column(Text, nullable=False)
     link = Column(String, nullable=True)
     read = Column(Boolean, default=False, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     user = relationship("User", back_populates="notifications")
 
@@ -1150,9 +1242,9 @@ class Assessment(Base):
     duration_minutes = Column(Integer, nullable=True)
     starts_at = Column(DateTime, nullable=True)
     ends_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     company = relationship("Company", back_populates="assessments")
@@ -1206,7 +1298,7 @@ class AssessmentSection(Base):
     section_order = Column(Integer, nullable=False)
     marks = Column(Integer, nullable=True)
     settings = Column(JSON, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
     assessment = relationship("Assessment", back_populates="sections")
     questions = relationship(
@@ -1255,12 +1347,17 @@ class AssessmentAssignment(Base):
         default=AssessmentAssignmentStatusEnum.assigned,
         nullable=False,
     )
-    assigned_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    assigned_at = Column(DateTime, default=utc_now_naive, nullable=False)
     started_at = Column(DateTime, nullable=True)
     submitted_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    # Immutable paper captured when the assessment is assigned. The live
+    # question bank can keep changing for future candidates; this snapshot is
+    # what this candidate's attempt and results are graded against.
+    paper_snapshot = Column(JSON, nullable=True)
+    paper_version = Column(Integer, default=1, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     assessment = relationship("Assessment", back_populates="assignments")
@@ -1309,12 +1406,9 @@ class AssessmentAnswer(Base):
         nullable=False,
         index=True,
     )
-    question_id = Column(
-        Integer,
-        ForeignKey("assessment_questions.id"),
-        nullable=False,
-        index=True,
-    )
+    # Snapshot questions keep their original id after the live row is removed,
+    # so this is deliberately not a foreign key to assessment_questions.
+    question_id = Column(Integer, nullable=False, index=True)
 
     # MCQ answer (server-side only: correctness is never serialized).
     selected_option = Column(Integer, nullable=True)  # 0-based option index
@@ -1331,13 +1425,18 @@ class AssessmentAnswer(Base):
     error_message = Column(Text, nullable=True)
     results = Column(JSON, nullable=True)  # [{case_index, passed, status, time_ms}]
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     assignment = relationship("AssessmentAssignment", back_populates="answers")
-    question = relationship("AssessmentQuestion", back_populates="answers")
+    question = relationship(
+        "AssessmentQuestion",
+        primaryjoin="AssessmentAnswer.question_id == AssessmentQuestion.id",
+        foreign_keys=[question_id],
+        back_populates="answers",
+    )
 
 
 class AssessmentQuestion(Base):
@@ -1398,14 +1497,236 @@ class AssessmentQuestion(Base):
     time_limit_seconds = Column(Integer, nullable=True)
     supported_languages = Column(JSON, nullable=True)
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    # Provenance, validation and review state. Manual questions default to
+    # approved + valid so existing behaviour is preserved; generated questions
+    # are created as drafts by the generation service.
+    source = Column(
+        Enum(AssessmentQuestionSourceEnum, name="assessmentquestionsourceenum"),
+        default=AssessmentQuestionSourceEnum.manual,
+        nullable=False,
+    )
+    # The DB-level FK is created by migration 0017. It is intentionally not
+    # declared on the ORM column so hermetic tests can create partial schemas.
+    generation_job_id = Column(Integer, nullable=True, index=True)
+    content_hash = Column(String(64), nullable=True, index=True)
+    validation_status = Column(
+        Enum(
+            AssessmentQuestionValidationStatusEnum,
+            name="assessmentquestionvalidationstatusenum",
+        ),
+        default=AssessmentQuestionValidationStatusEnum.valid,
+        nullable=False,
+    )
+    validation_notes = Column(JSON, nullable=True)
+    review_status = Column(
+        Enum(
+            AssessmentQuestionReviewStatusEnum,
+            name="assessmentquestionreviewstatusenum",
+        ),
+        default=AssessmentQuestionReviewStatusEnum.approved,
+        nullable=False,
+    )
+    reviewed_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    reviewed_at = Column(DateTime, nullable=True)
+    model_used = Column(String, nullable=True)
+    prompt_version = Column(String, nullable=True)
+    generated_at = Column(DateTime, nullable=True)
+
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
     )
 
     section = relationship("AssessmentSection", back_populates="questions")
     answers = relationship(
         "AssessmentAnswer",
+        primaryjoin="AssessmentQuestion.id == AssessmentAnswer.question_id",
+        foreign_keys="AssessmentAnswer.question_id",
         back_populates="question",
         cascade="all, delete-orphan",
     )
+
+
+class AssessmentGenerationJob(Base):
+    """Durable AI question-generation job for one assessment section.
+
+    Jobs are persisted so long-running Ollama calls survive request timeouts and
+    can be retried/cancelled. ``request`` stores the validated generation
+    configuration; ``result_summary`` stores counts/validation outcomes, never
+    the generated answer keys (those live on the question rows).
+    """
+
+    __tablename__ = "assessment_generation_jobs"
+    __table_args__ = (
+        Index(
+            "ix_assessment_generation_jobs_assessment_status",
+            "assessment_id",
+            "status",
+        ),
+        Index(
+            "ix_assessment_generation_jobs_status_created",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(
+        Integer, ForeignKey("companies.id"), nullable=False, index=True
+    )
+    assessment_id = Column(
+        Integer, ForeignKey("assessments.id"), nullable=True, index=True
+    )
+    section_id = Column(
+        Integer,
+        ForeignKey("assessment_sections.id"),
+        nullable=True,
+        index=True,
+    )
+    created_by = Column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
+    status = Column(
+        Enum(
+            AssessmentGenerationJobStatusEnum,
+            name="assessmentgenerationjobstatusenum",
+        ),
+        default=AssessmentGenerationJobStatusEnum.queued,
+        nullable=False,
+    )
+    stage = Column(
+        String, default="requested", server_default="requested", nullable=False
+    )
+    request = Column(JSON, nullable=True)
+    result_summary = Column(JSON, nullable=True)
+    error = Column(Text, nullable=True)
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    prompt_version = Column(String, nullable=True)
+    attempts = Column(Integer, default=0, nullable=False)
+    max_attempts = Column(Integer, default=3, nullable=False)
+    cancel_requested = Column(Boolean, default=False, nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
+    )
+
+
+class CandidateTopicPerformance(Base):
+    """Aggregated candidate mastery per topic and assessment section type.
+
+    One row per ``(user_id, topic, section_type)``. Counts/scores are updated
+    idempotently when an assessment is submitted; weak-topic adaptive practice
+    reads this table instead of rescanning every historical answer.
+    """
+
+    __tablename__ = "candidate_topic_performance"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "topic",
+            "section_type",
+            name="uq_candidate_topic_performance_user_topic_section",
+        ),
+        Index(
+            "ix_candidate_topic_performance_user_section",
+            "user_id",
+            "section_type",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    topic = Column(String, nullable=False)
+    section_type = Column(
+        Enum(AssessmentSectionTypeEnum, name="assessmentsectiontypeenum"),
+        nullable=False,
+    )
+    attempts = Column(Integer, default=0, nullable=False)
+    correct = Column(Integer, default=0, nullable=False)
+    incorrect = Column(Integer, default=0, nullable=False)
+    total_score = Column(Integer, default=0, nullable=False)
+    maximum_score = Column(Integer, default=0, nullable=False)
+    last_attempt_at = Column(DateTime, nullable=True)
+    updated_at = Column(
+        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
+    )
+
+
+class AdminAudit(Base):
+    """Append-only decisions. Keep sensitive payloads out of this table."""
+    __tablename__ = "admin_audit"
+    id = Column(Integer, primary_key=True)
+    actor_id = Column(Integer, nullable=False)
+    target = Column(String(32), nullable=False)
+    target_id = Column(Integer, nullable=False)
+    action = Column(String(80), nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    __table_args__ = (Index("ix_admin_target", "target", "target_id", "id"),)
+
+
+class AdminSettings(Base):
+    __tablename__ = "admin_settings"
+    id = Column(Integer, primary_key=True)
+    report_days = Column(Integer, nullable=False)
+    posting_limit = Column(Integer, nullable=False)
+    application_limit = Column(Integer, nullable=False)
+    ml_preferences = Column(JSON, nullable=True)
+
+
+class CodeReviewRun(Base):
+    __tablename__ = "code_review_runs"
+    __table_args__ = (UniqueConstraint("assessment_id", "company_id", "question_id",
+                                       "version", "fingerprint", name="uq_code_review_input"),)
+    id = Column(Integer, primary_key=True)
+    assessment_id = Column(Integer, nullable=False)
+    company_id = Column(Integer, nullable=False)
+    question_id = Column(Integer, nullable=False)
+    reviewer_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now_naive)
+    version = Column(String(32), nullable=False)
+    fingerprint = Column(String(64), nullable=False)
+    report = Column(JSON, nullable=False)
+
+
+from app.roadmap_schema_v1 import define as _career_tables
+
+career_tables = _career_tables(Base.metadata)
+
+
+class CareerGoal(Base):
+    __table__ = career_tables[4]
+
+
+class CareerPlan(Base):
+    __table__ = career_tables[5]
+
+
+class CareerMilestone(Base):
+    __table__ = career_tables[6]
+
+
+class CareerTask(Base):
+    __table__ = career_tables[7]
+
+
+from app.learning_schema_v1 import define as _learning_tables
+learning_tables = _learning_tables(Base.metadata)
+
+from app.knowledge_schema_v1 import define as _knowledge_table
+knowledge_attempts = _knowledge_table(Base.metadata)
+
+from app.adaptive_schema_v1 import define as _adaptive_tables
+adaptive_tables = _adaptive_tables(Base.metadata)
+
+from app.resource_schema_v1 import define as _resource_tables
+resource_tables = _resource_tables(Base.metadata)

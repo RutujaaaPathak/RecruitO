@@ -12,6 +12,7 @@ const SignIn = lazy(() => import("./pages/auth/SignIn"));
 const Signup = lazy(() => import("./pages/auth/Signup"));
 
 const DashboardHome = lazy(() => import("./pages/user_dashboard/DashboardHome"));
+const CareerRoadmap = lazy(() => import("./pages/user_dashboard/CareerRoadmap"));
 const Profile = lazy(() => import("./pages/user_dashboard/Profile"));
 const Jobs = lazy(() => import("./pages/user_dashboard/Jobs"));
 const Internships = lazy(() => import("./pages/user_dashboard/Internships"));
@@ -42,12 +43,15 @@ const AssessmentDetail = lazy(
   () => import("./pages/company_dashboard/AssessmentDetail")
 );
 
+const AdminAssessments = lazy(() => import("./pages/admin_dashboard/Assessments"));
 const AdminHome = lazy(() => import("./pages/admin_dashboard/AdminHome"));
 const ManageUsers = lazy(() => import("./pages/admin_dashboard/ManageUsers"));
 const ManageCompanies = lazy(() => import("./pages/admin_dashboard/ManageCompanies"));
 const ManageJobs = lazy(() => import("./pages/admin_dashboard/ManageJobs"));
 const AdminApplications = lazy(() => import("./pages/admin_dashboard/Applications"));
 const AdminInterviews = lazy(() => import("./pages/admin_dashboard/AdminInterviews"));
+const DataPlatform = lazy(() => import("./pages/admin_dashboard/DataPlatform"));
+const MLMonitoring = lazy(() => import("./pages/admin_dashboard/MLMonitoring"));
 const AIInsights = lazy(() => import("./pages/admin_dashboard/AIInsights"));
 const Reports = lazy(() => import("./pages/admin_dashboard/Reports"));
 const Notifications = lazy(() => import("./pages/admin_dashboard/Notifications"));
@@ -84,6 +88,7 @@ function App() {
           <Route path="/dashboard" element={<DashboardLayout />}>
             <Route index element={<DashboardHome />} />
             <Route path="profile" element={<Profile />} />
+            <Route path="career-roadmap" element={<CareerRoadmap />} />
             <Route path="jobs" element={<Jobs />} />
             <Route path="internships" element={<Internships />} />
             <Route path="applications" element={<UserApplications />} />
@@ -93,6 +98,10 @@ function App() {
             <Route path="mcq-assessment" element={<MCQAssessment />} />
             <Route path="coding-test" element={<CodingTest />} />
             <Route path="aptitude-test" element={<AptitudeTest />} />
+            <Route
+              path="technical-mcq-test"
+              element={<AptitudeTest practiceType="technical" />}
+            />
             <Route path="video-interview" element={<VideoInterview />} />
             <Route path="mock-practice" element={<MockPractice />} />
             <Route path="company-assessments" element={<CompanyAssessments />} />
@@ -130,7 +139,10 @@ function App() {
             <Route path="companies" element={<ManageCompanies />} />
             <Route path="jobs" element={<ManageJobs />} />
             <Route path="applications" element={<AdminApplications />} />
+            <Route path="assessments" element={<AdminAssessments />} />
             <Route path="interviews" element={<AdminInterviews />} />
+            <Route path="data-platform" element={<DataPlatform />} />
+            <Route path="ml-monitoring" element={<MLMonitoring />} />
             <Route path="ai-insights" element={<AIInsights />} />
             <Route path="reports" element={<Reports />} />
             <Route path="notifications" element={<Notifications />} />

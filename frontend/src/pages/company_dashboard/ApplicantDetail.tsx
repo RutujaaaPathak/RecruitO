@@ -1,3 +1,6 @@
+import { Planner } from "../../components/InterviewSchedule";
+import SkillVerification from "../../components/SkillVerification";
+import { usePreferences, type CompanyPreferences } from "../../lib/usePreferences";
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import CompanyLayout from "./CompanyLayout";
@@ -12,6 +15,19 @@ export default function ApplicantDetail(): JSX.Element {
   const [app, setApp] = useState<ApiApplication | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  const preferences=usePreferences<CompanyPreferences>();
+  const [stageBusy,setStageBusy]=useState(false);
+  const [stageNotice,setStageNotice]=useState("");
+  async function setStage(stage:string) {
+    setStageBusy(true);
+    try {
+      await api.put("/settings/applications/"+id+"/stage",{stage:stage||null});
+      setApp(old=>old && {...old,hiring_stage:stage});
+      setStageNotice("Hiring stage saved.");
+    } catch(e) {setStageNotice(e instanceof Error?e.message:"Could not save stage.");}
+    finally {setStageBusy(false);}
+  }
 
   // Interview scheduling
   const [showSchedule, setShowSchedule] = useState(false);
@@ -44,6 +60,7 @@ export default function ApplicantDetail(): JSX.Element {
     try {
       await api.post("/interviews", {
         application_id: app.id,
+        request_key: crypto.randomUUID(),
         scheduled_at: new Date(interviewDate).toISOString(),
         notes: interviewNotes || undefined,
       });
@@ -107,6 +124,24 @@ export default function ApplicantDetail(): JSX.Element {
           </p>
         </div>
 
+        {String(app.id)===id && <SkillVerification application={app}/>}
+
+        {preferences.error && <button onClick={preferences.reload}>Retry loading hiring stages</button>}
+        {preferences.data && <div className="my-4 space-y-2">
+          <label>Internal hiring stage
+            <select className="block border border-slate-400 dark:bg-gray-900 p-2 rounded-lg" disabled={stageBusy}
+              value={app.hiring_stage || ""} onChange={e=>void setStage(e.target.value)}>
+              <option value="">Unassigned</option>
+              {app.hiring_stage && !preferences.data.preferences.stages.includes(app.hiring_stage) && <option>{app.hiring_stage}</option>}
+              {preferences.data.preferences.stages.map(stage=><option key={stage}>{stage}</option>)}
+            </select>
+          </label>
+          <p role="status">{stageNotice}</p>
+          <p>Interview duration {preferences.data.preferences.duration} minutes</p>
+        </div>}
+        <Planner key={app.id} application={app.id} done={()=>{
+          api.get<ApiApplication>("/applications/"+app.id).then(setApp).catch(()=>setError("Reload applicant to refresh status."));
+        }}/>
         {/* Schedule Interview Button */}
         {scheduleMsg && (
           <div

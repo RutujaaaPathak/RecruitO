@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from typing import Optional, List, Literal, Dict, Any
 from datetime import datetime, date
 
@@ -17,6 +17,10 @@ from app.models import (
     AssessmentSectionTypeEnum,
     AssessmentAssignmentStatusEnum,
     AssessmentQuestionTypeEnum,
+    AssessmentGenerationJobStatusEnum,
+    AssessmentQuestionSourceEnum,
+    AssessmentQuestionValidationStatusEnum,
+    AssessmentQuestionReviewStatusEnum,
 )
 from app.services.coding_tests import SUPPORTED_LANGUAGES
 
@@ -42,8 +46,7 @@ class UserOut(BaseModel):
     skills: Optional[List[str]] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # -----------------------------
@@ -85,8 +88,7 @@ class CompanyOut(BaseModel):
     approved: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # -----------------------------
@@ -138,8 +140,7 @@ class JobOut(BaseModel):
     company_name: Optional[str] = None
     applicant_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # -----------------------------
@@ -152,8 +153,7 @@ class ResumeOut(BaseModel):
     extension: Optional[str] = None
     uploaded_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # -----------------------------
@@ -165,6 +165,7 @@ class ApplicationCreate(BaseModel):
 
 class ApplicationOut(BaseModel):
     id: int
+    hiring_stage: Optional[str] = None
     job_id: int
     user_id: int
     status: ApplicationStatusEnum
@@ -177,8 +178,7 @@ class ApplicationOut(BaseModel):
     applicant_phone: Optional[str] = None
     applicant_skills: Optional[List[str]] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ApplicationUpdate(BaseModel):
@@ -299,12 +299,16 @@ class RetrievedChunksOut(BaseModel):
 # Interview
 # -----------------------------
 class InterviewCreate(BaseModel):
+    request_key: Optional[str] = Field(None,min_length=12,max_length=64)
     application_id: int
     scheduled_at: datetime
     notes: Optional[str] = None
 
 
 class InterviewUpdate(BaseModel):
+    version: Optional[int] = None
+    technical_rating: Optional[int] = Field(None, ge=0, le=10)
+    communication_rating: Optional[int] = Field(None, ge=0, le=10)
     scheduled_at: Optional[datetime] = None
     status: Optional[InterviewStatusEnum] = None
     notes: Optional[str] = None
@@ -312,8 +316,12 @@ class InterviewUpdate(BaseModel):
 
 
 class InterviewOut(BaseModel):
+    round_number: int = 1
+    version: int = 0
+    response: str = "pending"
     id: int
     application_id: int
+    interview_preferences: Optional[dict] = None
     job_id: int
     user_id: int
     scheduled_at: Optional[datetime] = None
@@ -327,8 +335,7 @@ class InterviewOut(BaseModel):
     applicant_email: Optional[str] = None
     applicant_phone: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # -----------------------------
@@ -374,10 +381,13 @@ class ChatReplyOut(BaseModel):
 # AI Mock Interview
 # -----------------------------
 class MockInterviewStartIn(BaseModel):
+    interview_type: Literal["technical", "hr"] = "technical"
     application_id: int
 
 
 class MockInterviewAnswerIn(BaseModel):
+    proof: str = Field(default="", max_length=64)
+    question_id: Optional[int] = None
     answer_text: str = Field(..., min_length=1, max_length=6000)
 
 
@@ -392,6 +402,7 @@ class MockInterviewQuestionOut(BaseModel):
 
 
 class EvaluationOut(BaseModel):
+    expected_answer: Optional[str] = None
     score: int  # 0-10
     correctness: str = ""
     strengths: List[str] = []
@@ -426,6 +437,7 @@ class MockInterviewReportOut(BaseModel):
 
 
 class MockInterviewListOut(BaseModel):
+    interview_type: Literal["technical", "hr"] = "technical"
     id: int
     application_id: int
     job_title: Optional[str] = None
@@ -441,6 +453,7 @@ class MockInterviewListOut(BaseModel):
 
 
 class MockInterviewDetailOut(BaseModel):
+    interview_type: Literal["technical", "hr"] = "technical"
     id: int
     application_id: int
     user_id: int
@@ -627,7 +640,17 @@ class CodingProblemOut(BaseModel):
     constraints: str
     sample_cases: List[dict]
     supported_languages: List[str]
+    guide_views: List[str] = Field(default_factory=list)
+    first_solve: Optional[str] = None
     submission: Optional[CodingSubmissionOut] = None
+
+
+class CodingSolveSummary(BaseModel):
+    independent: int = 0
+    hints: int = 0
+    answer: int = 0
+    unsolved: int = 0
+    unknown: int = 0
 
 
 class CodingTestListOut(BaseModel):
@@ -638,6 +661,7 @@ class CodingTestListOut(BaseModel):
     status: CodingTestStatusEnum
     total_problems: int
     solved_count: int
+    solve_summary: CodingSolveSummary
     score: Optional[int] = None
     passed: Optional[bool] = None
     pass_percentage: int
@@ -648,6 +672,7 @@ class CodingTestListOut(BaseModel):
 
 
 class CodingTestDetailOut(BaseModel):
+    remaining_seconds: Optional[int] = None
     id: int
     application_id: int
     user_id: int
@@ -656,6 +681,7 @@ class CodingTestDetailOut(BaseModel):
     status: CodingTestStatusEnum
     total_problems: int
     solved_count: int
+    solve_summary: CodingSolveSummary
     score: Optional[int] = None
     passed: Optional[bool] = None
     pass_percentage: int
@@ -675,23 +701,31 @@ AptitudeSection = Literal["mixed", "quantitative", "logical_reasoning", "verbal"
 
 
 class AptitudeTestStartIn(BaseModel):
-    """Start a common aptitude practice test.
+    """Start a common practice test.
 
-    No application/company/job is involved: the candidate only picks the
-    ``section`` to practise ("mixed" covers all three).
+    No application/company/job is involved. ``practice_type`` keeps aptitude
+    and technical MCQ practice separate while both reuse the same timed MCQ
+    engine. ``section`` is an aptitude section or a technical topic; "mixed"
+    covers all sections/topics for that category.
     """
 
-    section: AptitudeSection = "mixed"
+    practice_type: Literal["aptitude", "technical"] = "aptitude"
+    section: str = "mixed"
+    difficulty: Literal["mixed", "easy", "medium", "hard"] = "mixed"
+    question_count: Optional[int] = Field(default=None, ge=5, le=50)
 
 
 class AptitudeConfigOut(BaseModel):
     """Practice-test metadata the UI shows *before* a test starts."""
 
+    practice_type: str = "aptitude"
     sections: List[str] = []
     question_count: int
     section_question_count: int
     time_limit_minutes: int
     pass_percentage: int
+    difficulties: List[str] = ["mixed", "easy", "medium", "hard"]
+    allowed_question_counts: List[int] = [5, 10, 15, 20]
 
 
 class AptitudeAnswerIn(BaseModel):
@@ -744,7 +778,9 @@ class AptitudeResultsOut(BaseModel):
 class AptitudeTestListOut(BaseModel):
     id: int
     application_id: Optional[int] = None
+    practice_type: str = "aptitude"
     section: str = "mixed"
+    difficulty: str = "mixed"
     job_title: Optional[str] = None
     company_name: Optional[str] = None
     status: AssessmentStatusEnum
@@ -763,7 +799,9 @@ class AptitudeTestListOut(BaseModel):
 class AptitudeTestDetailOut(BaseModel):
     id: int
     application_id: Optional[int] = None
+    practice_type: str = "aptitude"
     section: str = "mixed"
+    difficulty: str = "mixed"
     user_id: int
     job_title: Optional[str] = None
     company_name: Optional[str] = None
@@ -812,6 +850,8 @@ class VideoInterviewAnswerIn(BaseModel):
     """Body used to submit the candidate's text answer to the current
     technical video-interview question."""
 
+    proof: str = Field(default="", max_length=64)
+    question_id: Optional[int] = None
     answer_text: str = Field(..., min_length=1, max_length=6000)
 
 
@@ -881,8 +921,7 @@ class NotificationOut(BaseModel):
     read: bool = False
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # -----------------------------
@@ -917,8 +956,7 @@ class AssessmentSectionOut(BaseModel):
     settings: Optional[dict] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssessmentAssignmentOut(BaseModel):
@@ -934,8 +972,7 @@ class AssessmentAssignmentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssessmentOut(BaseModel):
@@ -954,8 +991,7 @@ class AssessmentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssessmentDetailOut(AssessmentOut):
@@ -966,6 +1002,11 @@ class AssessmentDetailOut(AssessmentOut):
 
 
 class AssessmentCreate(BaseModel):
+    initial_section: Optional[AssessmentSectionTypeEnum] = None
+    interview_count: int = Field(default=5, ge=1, le=7)
+    requirement: Optional[str] = Field(default=None, max_length=120)
+    target_percent: int = Field(default=70, ge=1, le=100)
+
     """Create a company assessment (catalog entry �?" no sections/assignments yet)."""
 
     title: str
@@ -985,6 +1026,32 @@ class AssessmentCreate(BaseModel):
             and self.ends_at < self.starts_at
         ):
             raise ValueError("ends_at must be on or after starts_at")
+        return self
+
+
+class SimpleAssessmentCreate(BaseModel):
+    """Create and publish a question-bank-backed assessment in one step."""
+
+    title: str = Field(..., min_length=1)
+    assessment_type: AssessmentTypeEnum
+    question_count: int = Field(..., ge=1, le=20)
+    starts_at: datetime
+    candidate_ids: List[int]
+
+    @model_validator(mode="after")
+    def _validate_simple_assessment(self):
+        self.title = self.title.strip()
+        if not self.title:
+            raise ValueError("title must not be empty")
+        if self.assessment_type not in (
+            AssessmentTypeEnum.aptitude,
+            AssessmentTypeEnum.technical_mcq,
+        ):
+            raise ValueError("assessment_type must be aptitude or technical_mcq")
+        if not self.candidate_ids:
+            raise ValueError("candidate_ids must not be empty")
+        if len(self.candidate_ids) != len(set(self.candidate_ids)):
+            raise ValueError("candidate_ids must not contain duplicates")
         return self
 
 
@@ -1159,7 +1226,7 @@ class CandidateAssessmentQuestionOut(BaseModel):
     """
 
     id: int
-    question_type: AssessmentQuestionTypeEnum
+    question_type: AssessmentQuestionTypeEnum | Literal["interview"]
     question_text: str
     question_order: int
 
@@ -1213,6 +1280,13 @@ class CandidateAssessmentStartOut(BaseModel):
     starts_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
     sections: List[CandidateAssessmentSectionDetailOut] = []
+    adaptive: Optional[Dict[str, int]] = None
+
+
+class SpokenAssessmentAnswer(BaseModel):
+    question_id: int
+    answer_text: str = Field(min_length=1, max_length=6000)
+    proof: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class AssessmentAnswerSaveIn(BaseModel):
@@ -1251,24 +1325,16 @@ class AssessmentAnswerSaveIn(BaseModel):
 class AssessmentAnswerOut(BaseModel):
     """The candidate's own saved answer (candidate-safe).
 
-    Deliberately omits every piece of private evaluation data: no
-    ``is_correct`` or ``correct_index`` (MCQ), no ``hidden_cases`` / expected
-    outputs. For coding, per-case ``results`` carry only case index / passed /
-    status / time — like the existing coding module, never the hidden-case I/O.
+    Deliberately omits every piece of evaluation data: no ``is_correct`` or
+    ``correct_index`` (MCQ), no score / pass counts / per-case verdict, and no
+    ``hidden_cases`` or expected outputs. Scores and detailed verdicts are
+    company-only and are served from the immutable assignment snapshot.
     """
 
     question_id: int
-    question_type: AssessmentQuestionTypeEnum
+    question_type: AssessmentQuestionTypeEnum | Literal["interview"]
     selected_option: Optional[int] = None
-    # Coding verdict (passed | failed | error).
     language: Optional[str] = None
-    status: Optional[str] = None
-    passed_cases: Optional[int] = None
-    total_cases: Optional[int] = None
-    score: Optional[int] = None
-    execution_time_ms: Optional[int] = None
-    error_message: Optional[str] = None
-    results: List[CodingTestCaseResultOut] = []
     created_at: datetime
     updated_at: datetime
 
@@ -1336,7 +1402,8 @@ class AssessmentQuestionResultOut(BaseModel):
     section_type: AssessmentSectionTypeEnum
     section_title: str
     question_order: int
-    question_type: AssessmentQuestionTypeEnum
+    question_type: AssessmentQuestionTypeEnum | Literal["interview"]
+    evaluation_method: Optional[str] = None
     question_text: str
     title: Optional[str] = None
     category: Optional[str] = None
@@ -1379,6 +1446,7 @@ class AssessmentResultOut(BaseModel):
     total_score: int = 0
     maximum_score: int = 0
     percentage: int = 0
+    evaluation_summary: Optional[str] = None
     sections: List[AssessmentSectionResultOut] = []
 
 
@@ -1497,11 +1565,52 @@ class AssessmentQuestionOut(BaseModel):
     time_limit_seconds: Optional[int] = None
     supported_languages: Optional[List[str]] = None
 
+    source: AssessmentQuestionSourceEnum = AssessmentQuestionSourceEnum.manual
+    generation_job_id: Optional[int] = None
+    content_hash: Optional[str] = None
+    validation_status: AssessmentQuestionValidationStatusEnum = (
+        AssessmentQuestionValidationStatusEnum.valid
+    )
+    validation_notes: Optional[Dict[str, Any]] = None
+    review_status: AssessmentQuestionReviewStatusEnum = (
+        AssessmentQuestionReviewStatusEnum.approved
+    )
+    reviewed_by: Optional[int] = None
+    reviewed_at: Optional[datetime] = None
+    model_used: Optional[str] = None
+    prompt_version: Optional[str] = None
+    generated_at: Optional[datetime] = None
+
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
+
+
+class QuestionReviewUpdate(BaseModel):
+    """Payload to approve, reject, or revert an assessment question."""
+
+    review_status: AssessmentQuestionReviewStatusEnum
+
+
+class QuestionReviewBatchIn(BaseModel):
+    """Payload for batch review of assessment questions in a section."""
+
+    question_ids: List[int]
+    review_status: AssessmentQuestionReviewStatusEnum
+
+    @model_validator(mode="after")
+    def _validate_batch(self):
+        if not self.question_ids:
+            raise ValueError("question_ids must not be empty")
+        if len(self.question_ids) != len(set(self.question_ids)):
+            raise ValueError("question_ids must not contain duplicates")
+        if self.review_status not in (
+            AssessmentQuestionReviewStatusEnum.approved,
+            AssessmentQuestionReviewStatusEnum.rejected,
+        ):
+            raise ValueError("review_status must be 'approved' or 'rejected'")
+        return self
 
 
 class AssessmentQuestionCreate(BaseModel):
@@ -1586,3 +1695,118 @@ class AssessmentQuestionReorderIn(BaseModel):
         if len(self.ordered_question_ids) != len(set(self.ordered_question_ids)):
             raise ValueError("ordered_question_ids must not contain duplicates")
         return self
+
+
+# ---------------------------------------------------------------------------
+# AI assessment generation
+# ---------------------------------------------------------------------------
+class AssessmentGenerationCodingConfig(BaseModel):
+    """Coding-specific generation parameters."""
+
+    languages: List[str] = Field(default_factory=lambda: ["python"])
+    time_limit_seconds: int = Field(default=5, ge=1, le=30)
+    hidden_case_count: int = Field(default=5, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _validate_languages(self):
+        if not self.languages:
+            raise ValueError("languages must not be empty")
+        if len(self.languages) != len(set(self.languages)):
+            raise ValueError("languages must not contain duplicates")
+        unsupported = [
+            lang for lang in self.languages if lang not in SUPPORTED_LANGUAGES
+        ]
+        if unsupported:
+            raise ValueError(f"unsupported languages: {unsupported}")
+        return self
+
+
+class AssessmentGenerationConfig(BaseModel):
+    """Validated per-section generation configuration.
+
+    Stored inside ``assessment_sections.settings['generation']`` and persisted
+    on the generation job ``request`` for auditability.
+    """
+
+    enabled: bool = True
+    question_count: int = Field(default=10, ge=1, le=20)
+    topics: List[str] = Field(default_factory=list)
+    difficulty_mix: Dict[str, float] = Field(
+        default_factory=lambda: {"easy": 0.3, "medium": 0.5, "hard": 0.2}
+    )
+    marks_per_question: int = Field(default=1, ge=0)
+    auto_approve: bool = False
+    coding: Optional[AssessmentGenerationCodingConfig] = None
+
+    @model_validator(mode="after")
+    def _validate_topics_and_difficulty(self):
+        if len(self.topics) != len(set(self.topics)):
+            raise ValueError("topics must not contain duplicates")
+        if any(not isinstance(topic, str) or not topic.strip() for topic in self.topics):
+            raise ValueError("topics must be non-empty strings")
+
+        allowed = {"easy", "medium", "hard"}
+        if not self.difficulty_mix:
+            raise ValueError("difficulty_mix must not be empty")
+        unknown = set(self.difficulty_mix) - allowed
+        if unknown:
+            raise ValueError(f"unknown difficulty keys: {sorted(unknown)}")
+        if any(weight < 0 for weight in self.difficulty_mix.values()):
+            raise ValueError("difficulty_mix weights must be non-negative")
+        if abs(sum(self.difficulty_mix.values()) - 1.0) > 0.001:
+            raise ValueError("difficulty_mix weights must sum to 1.0")
+        return self
+
+
+class AssessmentGenerationJobCreate(BaseModel):
+    """Request payload for starting an AI generation job."""
+
+    section_id: Optional[int] = Field(default=None, ge=1)
+    config: AssessmentGenerationConfig = Field(
+        default_factory=AssessmentGenerationConfig
+    )
+
+
+class AssessmentGenerationJobOut(BaseModel):
+    """Serialized generation job (company/admin view)."""
+
+    id: int
+    company_id: int
+    assessment_id: Optional[int] = None
+    section_id: Optional[int] = None
+    created_by: Optional[int] = None
+    status: AssessmentGenerationJobStatusEnum
+    stage: str = "requested"
+    request: Optional[Dict[str, Any]] = None
+    result_summary: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    prompt_version: Optional[str] = None
+    attempts: int = 0
+    max_attempts: int = 3
+    cancel_requested: bool = False
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CandidateTopicPerformanceOut(BaseModel):
+    """Serialized aggregate mastery row for one candidate topic."""
+
+    id: int
+    user_id: int
+    topic: str
+    section_type: AssessmentSectionTypeEnum
+    attempts: int = 0
+    correct: int = 0
+    incorrect: int = 0
+    total_score: int = 0
+    maximum_score: int = 0
+    last_attempt_at: Optional[datetime] = None
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

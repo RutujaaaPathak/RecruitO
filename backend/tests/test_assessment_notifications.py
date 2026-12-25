@@ -49,6 +49,8 @@ def db():
     tables = [
         m.User.__table__,
         m.Company.__table__,
+        m.Job.__table__,
+        m.Application.__table__,
         m.Assessment.__table__,
         m.AssessmentSection.__table__,
         m.AssessmentAssignment.__table__,
@@ -74,6 +76,14 @@ def _user(db, id, role=models.RoleEnum.user, name=None):
     )
     db.add(u)
     db.flush()
+    if role == models.RoleEnum.user:
+        company = db.query(models.Company).order_by(models.Company.id).first()
+        if company:
+            job = models.Job(company_id=company.id, title="Synthetic role")
+            db.add(job)
+            db.flush()
+            db.add(models.Application(user_id=u.id, job_id=job.id))
+            db.flush()
     return u
 
 
@@ -172,6 +182,10 @@ def test_assigning_candidate_notifies_candidate(db):
     company = _company(db, owner)
     candidate = _user(db, 10)
     assessment = _assessment(db, company)
+    section = _section(
+        db, assessment, 1, models.AssessmentSectionTypeEnum.aptitude
+    )
+    _mcq(db, section, 1)
 
     result = company_mod.assign_candidates(
         assessment.id,
@@ -193,12 +207,48 @@ def test_assigning_candidate_notifies_candidate(db):
     assert n.read is False
 
 
+def test_assignment_notification_includes_window_and_deadline(db):
+    owner = _company_user(db, 1)
+    company = _company(db, owner)
+    candidate = _user(db, 10)
+    starts = datetime.utcnow() + timedelta(days=1)
+    ends = datetime.utcnow() + timedelta(days=3)
+    assessment = _assessment(
+        db,
+        company,
+        status=models.CompanyAssessmentStatusEnum.published,
+        starts_at=starts,
+        ends_at=ends,
+    )
+    section = _section(
+        db, assessment, 1, models.AssessmentSectionTypeEnum.aptitude
+    )
+    _mcq(db, section, 1)
+
+    company_mod.assign_candidates(
+        assessment.id,
+        schemas.AssessmentAssignIn(candidate_ids=[10]),
+        owner,
+        db,
+    )
+
+    (n,) = _notifications(db)
+    assert "Available" in n.message
+    assert "deadline" in n.message
+    assert starts.strftime("%d %b %Y") in n.message
+    assert ends.strftime("%d %b %Y") in n.message
+
+
 def test_duplicate_assignment_creates_no_new_notification(db):
     owner = _company_user(db, 1)
     company = _company(db, owner)
     candidate = _user(db, 10)
     other = _user(db, 11)
     assessment = _assessment(db, company)
+    section = _section(
+        db, assessment, 1, models.AssessmentSectionTypeEnum.aptitude
+    )
+    _mcq(db, section, 1)
 
     company_mod.assign_candidates(
         assessment.id,

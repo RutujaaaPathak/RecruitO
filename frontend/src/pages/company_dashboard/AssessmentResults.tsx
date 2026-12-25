@@ -93,6 +93,7 @@ function questionVerdict(q: AssessmentQuestionResult): {
         "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400",
     };
   }
+  if (q.question_type === "interview") return {label:"Evaluated",className:"text-indigo-600"};
   if (q.question_type === "coding") {
     if (q.status === "passed") {
       return {
@@ -360,7 +361,7 @@ export default function AssessmentResults({
                             {displayName}
                           </p>
                           <p className="text-xs text-gray-500 dark:text-gray-400">
-                            {result.candidate_email}
+                            {result.candidate_email} · Assignment #{result.assignment_id}
                           </p>
                         </td>
 
@@ -596,6 +597,7 @@ function ResultDetailModal({
                   <p className="text-lg font-semibold text-gray-900 dark:text-white">
                     Section Performance
                   </p>
+                  {detail.evaluation_summary && <p className="mt-3 text-sm leading-6">{detail.evaluation_summary}</p>}
                 </div>
                 {sectionsWithQuestions.length === 0 ? (
                   <p className="px-6 pb-6 text-sm text-gray-500 dark:text-gray-400">
@@ -696,11 +698,12 @@ function ResultDetailModal({
                                   <div className="flex-1 min-w-0">
                                     <p className="text-sm font-medium text-gray-900 dark:text-white">
                                       {question.question_text}
+                                      {question.evaluation_method && <small className="block mt-2">{question.evaluation_method}</small>}
                                     </p>
                                     <p className="text-xs text-gray-500 dark:text-gray-400">
                                       {question.question_type === "coding"
                                         ? "Coding"
-                                        : "MCQ"}
+                                        : question.question_type === "interview" ? "Spoken" : "MCQ"}
                                       {question.title &&
                                         ` • ${question.title}`}
                                       {question.category &&

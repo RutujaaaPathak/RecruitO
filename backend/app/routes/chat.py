@@ -6,6 +6,7 @@ from app.deps import get_db
 from app.auth import RoleChecker
 from app import models, schemas
 from app.services.rag_chat import (
+    ChatUnavailable,
     run_chat_turn,
     resolve_chat_context,
     title_from_message,
@@ -80,6 +81,9 @@ def send_chat_message(
     resume (retrieved via the RAG index). If ``session_id`` is given the turn is
     appended to that owned session, otherwise a new session is created.
     """
+    message_text = payload.message.strip()
+    if not message_text or len(message_text) > 4000:
+        raise HTTPException(422, "Enter a question between 1 and 4,000 characters.")
     session = None
     if payload.session_id is not None:
         session = _owned_session(db, current_user, payload.session_id)
@@ -91,20 +95,27 @@ def send_chat_message(
     if application_id is not None:
         application = _owned_application(db, current_user, application_id)
 
-    ctx = resolve_chat_context(db, current_user, application)
+    if session is not None and session.application_id != application_id:
+        raise HTTPException(409, "Start a new conversation to change the selected application.")
+    ctx = resolve_chat_context(db, current_user, application, message_text)
 
     if session is None:
         session = models.ChatSession(
             user_id=current_user.id,
-            application_id=application.id if application else None,
+            application_id=ctx.application_id,
             title=None,
         )
         db.add(session)
         db.flush()
 
-    assistant_row, _user_row, result = run_chat_turn(
-        db, session, payload.message, ctx
-    )
+    if ctx.application_id is not None:
+        session.application_id = ctx.application_id
+
+    try:
+        assistant_row, _user_row, result = run_chat_turn(db, session, message_text, ctx)
+    except ChatUnavailable as exc:
+        db.rollback()
+        raise HTTPException(503, detail=str(exc)) from None
     if session.title is None:
         session.title = title_from_message(payload.message)
     db.commit()

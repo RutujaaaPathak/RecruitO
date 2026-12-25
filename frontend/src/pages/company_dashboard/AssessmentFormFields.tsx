@@ -6,6 +6,7 @@ import {
 } from "../../lib/assessments";
 
 interface AssessmentFormFieldsProps {
+  draftOnly?: boolean;
   form: AssessmentFormState;
   onChange: (next: AssessmentFormState) => void;
 }
@@ -24,6 +25,7 @@ const labelClass =
 export default function AssessmentFormFields({
   form,
   onChange,
+  draftOnly,
 }: AssessmentFormFieldsProps) {
   const update = <K extends keyof AssessmentFormState>(
     key: K,
@@ -71,6 +73,7 @@ export default function AssessmentFormFields({
         <div>
           <label className={labelClass}>Status</label>
           <select
+            disabled={draftOnly}
             value={form.status}
             onChange={(e) =>
               update("status", e.target.value as AssessmentStatus)

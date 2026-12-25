@@ -14,6 +14,7 @@ import AssessmentFormFields from "./AssessmentFormFields";
 import SectionQuestions from "./SectionQuestions";
 import AssignedCandidates from "./AssignedCandidates";
 import AssessmentResults from "./AssessmentResults";
+import CodeReview from "./CodeReview";
 import {
   AssessmentDetail as AssessmentDetailData,
   AssessmentFormState,
@@ -219,7 +220,8 @@ export default function AssessmentDetail() {
     try {
       const payload = sectionFormToPayload(sectionForm);
       if (sectionModal.mode === "add") {
-        await addSection(assessment.id, payload);
+        await addSection(assessment.id, ["hr","technical_interview"].includes(payload.section_type)
+          ? {...payload,settings:{generate_voice:true}} : payload);
       } else if (sectionModal.sectionId != null) {
         await updateSection(assessment.id, sectionModal.sectionId, payload);
       }
@@ -365,7 +367,7 @@ export default function AssessmentDetail() {
         )}
 
         {/* Header */}
-        <div className="flex justify-between items-start">
+        <div className="flex flex-wrap gap-4 justify-between items-start">
           <div>
             <h2 className="text-3xl font-bold text-gray-900 dark:text-white">
               {assessment.title}
@@ -387,7 +389,7 @@ export default function AssessmentDetail() {
           </div>
 
           {!isEditing && (
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               <button
                 onClick={startEdit}
                 className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition"
@@ -545,7 +547,7 @@ export default function AssessmentDetail() {
                     key={section.id}
                     className="border-t border-gray-200 dark:border-gray-800"
                   >
-                    <div className="flex items-center gap-4 px-6 py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
+                    <div className="flex flex-wrap items-center gap-4 px-6 py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
                       <span className="
                         w-8 h-8 shrink-0 rounded-full
                         bg-indigo-600/10 text-indigo-600 dark:text-indigo-400
@@ -560,6 +562,7 @@ export default function AssessmentDetail() {
                         </p>
                         <p className="text-xs text-gray-500 dark:text-gray-400">
                           {SECTION_TYPE_LABELS[section.section_type]}
+                          {section.settings?.adaptive_v1 ? " • Adaptive (experimental)" : ""}
                           {section.marks != null && ` • ${section.marks} marks`}
                         </p>
                       </div>
@@ -624,10 +627,14 @@ export default function AssessmentDetail() {
 
                     {expanded && (
                       <div className="border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60 px-6 py-5">
-                        <SectionQuestions
+                        {Array.isArray(section.settings?.voice_round_v1) ?
+                          <ol className="list-decimal pl-5 space-y-3">
+                            {section.settings.voice_round_v1.map((item,index)=>
+                              <li key={index}>{item.question_text} <small>({item.generated_by === "llm" ? "AI" : "Local"})</small></li>)}
+                          </ol> : <SectionQuestions
                           assessmentId={assessment.id}
                           section={section}
-                        />
+                        />}
                       </div>
                     )}
                   </li>
@@ -643,6 +650,9 @@ export default function AssessmentDetail() {
           onChanged={() => loadAssessment(false)}
         />
 
+        {assessment.sections.some(s => s.section_type === "coding") &&
+          <CodeReview key={assessment.id} assessmentId={assessment.id} />}
+
         {/* Results */}
         <AssessmentResults
           assessmentId={assessment.id}
@@ -654,7 +664,7 @@ export default function AssessmentDetail() {
           <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
             <div className="
               bg-white dark:bg-gray-900
-              w-full max-w-md
+              w-full max-w-md max-h-[90vh] overflow-y-auto
               rounded-2xl p-6
               border border-gray-200 dark:border-gray-800
               shadow-xl space-y-4
@@ -722,6 +732,43 @@ export default function AssessmentDetail() {
                 />
               </div>
 
+              {["aptitude","technical"].includes(sectionForm.section_type) &&
+                <fieldset className="space-y-3 rounded-xl border border-indigo-400/40 p-4 text-sm text-gray-800 dark:text-gray-100">
+                  <label className="flex items-center gap-2 font-semibold">
+                    <input type="checkbox" checked={!!sectionForm.adaptive}
+                      onChange={e=>setSectionForm({...sectionForm, adaptive:e.target.checked})}/>
+                    Adaptive questions · experimental
+                  </label>
+                  {sectionForm.adaptive && <>
+                    <p>Use one section. Set duration on the assessment. Add more approved MCQs than the limit, across multiple difficulties.</p>
+                    <label className="block">Question limit
+                      <input type="number" className={inputClass} min={3} max={60} value={sectionForm.limit ?? "10"}
+                        onChange={e=>setSectionForm({...sectionForm,limit:e.target.value})}/>
+                    </label>
+                    <label className="block">Required categories, comma separated
+                      <input className={inputClass} placeholder="Blank includes all categories" value={sectionForm.topics ?? ""}
+                        onChange={e=>setSectionForm({...sectionForm,topics:e.target.value})}/>
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      {(["low","high"] as const).map(k=><label key={k}>{k==="low"?"Minimum":"Maximum"}
+                        <select className={inputClass} value={sectionForm[k] ?? (k==="low"?"easy":"hard")}
+                          onChange={e=>setSectionForm({...sectionForm,[k]:e.target.value})}>
+                          {["easy","medium","hard"].map(v=><option key={v}>{v}</option>)}
+                        </select>
+                      </label>)}
+                    </div>
+                    <label className="block">Stop when every skill reaches
+                      <select className={inputClass} value={sectionForm.precision ?? ""}
+                        onChange={e=>setSectionForm({...sectionForm,precision:e.target.value})}>
+                        <option value="">Use question limit only</option>
+                        <option value="0.8">Posterior SD ≤ 0.8</option>
+                        <option value="0.7">Posterior SD ≤ 0.7</option>
+                        <option value="0.6">Posterior SD ≤ 0.6</option>
+                      </select>
+                    </label>
+                    <p>Difficulty uses provisional labels. Precision is experimental. Raw scores may differ in difficulty.</p>
+                  </>}
+                </fieldset>}
               <button
                 onClick={handleSectionSubmit}
                 disabled={sectionBusy}

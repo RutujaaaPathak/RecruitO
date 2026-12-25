@@ -78,7 +78,7 @@ def get_company(
     db: Session = Depends(get_db),
 ):
     company = db.query(models.Company).filter(models.Company.id == company_id).first()
-    if company is None:
+    if company is None or getattr(getattr(company, "user", None), "deleted_at", None):
         raise HTTPException(status_code=404, detail="Company not found")
     # Data isolation: non-admin users can view public company info (needed to
     # read job listings), which is acceptable here.
@@ -93,7 +93,7 @@ def update_company(
     db: Session = Depends(get_db),
 ):
     company = db.query(models.Company).filter(models.Company.id == company_id).first()
-    if company is None:
+    if company is None or getattr(getattr(company, "user", None), "deleted_at", None):
         raise HTTPException(status_code=404, detail="Company not found")
     # Only the owning company or an admin may edit.
     if current_user.role != models.RoleEnum.admin and company.user_id != current_user.id:

@@ -1,154 +1,56 @@
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { motion } from "framer-motion";
+import { api } from "../../lib/api";
+import { button, field, message, panel, useAdmin } from "./adminRequests";
+import MLSettings from "./MLSettings";
+import { RequestState } from "./AdminData";
+import Records from "./Records";
 
-type Tab = "profile" | "company" | "notifications" | "security";
+type Preferences = {report_days:number; application_limit:number; posting_limit:number};
+type Settings = {name:string; email:string; preferences:Preferences};
 
 export default function AdminSettings() {
-  const [activeTab, setActiveTab] = useState<Tab>("profile");
-
-  return (
-    <div className="space-y-10">
-
-      {/* ================= HEADER ================= */}
-      <div>
-        <h1 className="text-3xl font-bold text-white mb-2">
-          Admin Settings
-        </h1>
-        <p className="text-gray-400">
-          Manage platform preferences and account configuration
-        </p>
-      </div>
-
-      {/* ================= MAIN LAYOUT ================= */}
-      <div className="flex flex-col md:flex-row gap-8">
-
-        {/* LEFT TAB NAVIGATION */}
-        <div className="md:w-1/4 space-y-2">
-          {[
-            { key: "profile", label: "Profile" },
-            { key: "company", label: "Company" },
-            { key: "notifications", label: "Notifications" },
-            { key: "security", label: "Security" },
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key as Tab)}
-              className={`w-full text-left px-4 py-3 rounded-xl transition
-                ${
-                  activeTab === tab.key
-                    ? "bg-violet-600 text-white"
-                    : "bg-white/5 text-gray-300 hover:bg-white/10"
-                }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* RIGHT CONTENT PANEL */}
-        <motion.div
-          key={activeTab}
-          initial={{ opacity: 0, x: 10 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.3 }}
-          className="flex-1 bg-white/5 border border-white/10 rounded-2xl p-8 backdrop-blur-md"
-        >
-          {activeTab === "profile" && (
-            <div className="space-y-6">
-              <h2 className="text-xl font-semibold text-white">
-                Profile Settings
-              </h2>
-
-              <input
-                placeholder="Full Name"
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white"
-              />
-
-              <input
-                placeholder="Email Address"
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white"
-              />
-
-              <Button className="bg-gradient-to-r from-violet-600 to-blue-600">
-                Save Changes
-              </Button>
-            </div>
-          )}
-
-          {activeTab === "company" && (
-            <div className="space-y-6">
-              <h2 className="text-xl font-semibold text-white">
-                Company Settings
-              </h2>
-
-              <input
-                placeholder="Company Name"
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white"
-              />
-
-              <input
-                placeholder="Company Website"
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white"
-              />
-
-              <Button className="bg-gradient-to-r from-violet-600 to-blue-600">
-                Update Company Info
-              </Button>
-            </div>
-          )}
-
-          {activeTab === "notifications" && (
-            <div className="space-y-6">
-              <h2 className="text-xl font-semibold text-white">
-                Notification Preferences
-              </h2>
-
-              <div className="flex justify-between items-center bg-white/10 p-4 rounded-xl">
-                <span className="text-gray-300">
-                  Email Notifications
-                </span>
-                <input type="checkbox" className="w-5 h-5" />
-              </div>
-
-              <div className="flex justify-between items-center bg-white/10 p-4 rounded-xl">
-                <span className="text-gray-300">
-                  SMS Alerts
-                </span>
-                <input type="checkbox" className="w-5 h-5" />
-              </div>
-
-              <Button className="bg-gradient-to-r from-violet-600 to-blue-600">
-                Save Preferences
-              </Button>
-            </div>
-          )}
-
-          {activeTab === "security" && (
-            <div className="space-y-6">
-              <h2 className="text-xl font-semibold text-white">
-                Security Settings
-              </h2>
-
-              <input
-                type="password"
-                placeholder="Current Password"
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white"
-              />
-
-              <input
-                type="password"
-                placeholder="New Password"
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white"
-              />
-
-              <Button className="bg-gradient-to-r from-violet-600 to-blue-600">
-                Change Password
-              </Button>
-            </div>
-          )}
-        </motion.div>
-      </div>
+  const {data,error,reload} = useAdmin<Settings>("settings");
+  const [notice,setNotice] = useState("");
+  const [busy,setBusy] = useState(false);
+  async function submit(form:HTMLFormElement, profile:boolean) {
+    const values = new FormData(form);
+    setBusy(true);
+    setNotice("");
+    try {
+      if (profile) {
+        await api.put("/admin/profile",{name:values.get("name"),password:values.get("password")});
+      } else {
+        await api.put("/admin/settings",Object.fromEntries([...values.entries()].map(([k,v])=>[k,Number(v)])));
+      }
+      setNotice(profile?"Profile updated.":"Shared monitoring settings saved.");
+      reload();
+    } catch(e) { setNotice(message(e)); }
+    finally { setBusy(false); }
+  }
+  if (!data) return <RequestState error={error} reload={reload}/>;
+  return <div className="space-y-6">
+    <h1 className="text-2xl font-semibold">Settings & audit</h1>
+    {notice && <p role="status" className="text-violet-200">{notice}</p>}
+    <div className="grid gap-4 xl:grid-cols-2">
+      <form className={panel+" space-y-4"} onSubmit={e=>{e.preventDefault();void submit(e.currentTarget,true);}}>
+        <h2 className="font-semibold">My profile</h2>
+        <p className="text-slate-400 break-all">{data.email}</p>
+        <label className="grid gap-2 text-sm">Display name<input className={field} name="name" required maxLength={100} defaultValue={data.name}/></label>
+        <label className="grid gap-2 text-sm">Current password<input className={field} name="password" type="password" autoComplete="current-password" required/></label>
+        <button disabled={busy} className={button}>Update profile</button>
+      </form>
+      <form className={panel+" space-y-4"} onSubmit={e=>{e.preventDefault();void submit(e.currentTarget,false);}}>
+        <h2 className="font-semibold">Platform monitoring</h2>
+        <label className="grid gap-2 text-sm">Default reporting period
+          <select className={field} name="report_days" defaultValue={data.preferences.report_days}>
+            {[7,30,90].map(x=><option key={x} value={x}>{x} days</option>)}</select></label>
+        {(["posting_limit","application_limit"] as const).map(key=><label key={key} className="grid gap-2 text-sm">
+          {key==="posting_limit"?"Alert at this many posts per company in 24 hours":"Alert at this many applications per candidate in 24 hours"}
+          <input className={field} type="number" required name={key} min={1} max={10000} defaultValue={data.preferences[key]}/></label>)}
+        <button disabled={busy} className={button}>Save settings</button>
+      </form>
     </div>
-  );
+    <MLSettings/>
+    <Records section="audit"/>
+  </div>;
 }

@@ -63,7 +63,7 @@ def _patch_smtp(monkeypatch):
 
 def _login_outcome(monkeypatch, ok):
     monkeypatch.setattr(auth_mod, "verify_password", lambda plain, hashed: ok)
-    monkeypatch.setattr(auth_mod, "create_access_token", lambda payload: "fake-token")
+    monkeypatch.setattr(auth_mod.account_security.auth, "create_access_token", lambda payload: "fake-token")
 
 
 class _OtpQuery:
@@ -126,6 +126,7 @@ def _user(email=EMAIL):
         email=email,
         password="hashed",
         role=models.RoleEnum.user,
+        is_active=True,
     )
 
 

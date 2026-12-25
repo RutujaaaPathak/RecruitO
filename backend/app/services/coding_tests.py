@@ -10,7 +10,9 @@ and NEVER serialized — the API only returns ``sample_cases``.
 """
 
 import os
-from datetime import datetime
+import random
+from app.services.coding_bank import EXTRA_PROBLEMS
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.models import (
@@ -71,7 +73,7 @@ def max_code_length() -> int:
 
 
 # ---------------------------------------------------------------------------
-# Question bank (5 problems with sample + hidden test cases)
+# Question bank (problems with sample + hidden test cases)
 # ---------------------------------------------------------------------------
 
 QUESTION_BANK: List[Dict[str, Any]] = [
@@ -84,7 +86,7 @@ QUESTION_BANK: List[Dict[str, Any]] = [
             "the indices of the two numbers that add up to `target`.\n\n"
             "You may assume that each input has exactly one solution, and you "
             "may not use the same element twice.\n\n"
-            "Return the answer as two space-separated 0-based indices in any "
+            "Return the answer as two space-separated 0-based indices in increasing "
             "order."
         ),
         "input_format": (
@@ -103,7 +105,7 @@ QUESTION_BANK: List[Dict[str, Any]] = [
         ],
         "hidden_cases": [
             {"input": "2\n3 3\n6", "expected": "0 1"},
-            {"input": "5\n1 5 3 7 2\n9", "expected": "1 3"},
+            {"input": "5\n1 5 3 4 2\n9", "expected": "1 3"},
             {"input": "4\n-1 -2 -3 -4\n-6", "expected": "1 3"},
         ],
     },
@@ -219,6 +221,24 @@ QUESTION_BANK: List[Dict[str, Any]] = [
 ]
 
 
+QUESTION_BANK.extend(EXTRA_PROBLEMS)
+
+
+def draw_problems(count):
+    """Mix all levels and rotate topics without repeating a problem."""
+    pool = QUESTION_BANK.copy()
+    random.shuffle(pool)
+    chosen = []
+    for i in range(count):
+        level = ("easy", "medium", "hard", "easy", "medium")[i % 5]
+        used = {p["category"] for p in chosen}
+        candidates = [p for p in pool if p["difficulty"] == level] or pool
+        pick = next((p for p in candidates if p["category"] not in used), candidates[0])
+        chosen.append(pick)
+        pool.remove(pick)
+    return chosen
+
+
 def bank_problem_at(index: int) -> Dict[str, Any]:
     """Return the bank problem at *index* (cycles if index >= bank size)."""
     return dict(QUESTION_BANK[index % len(QUESTION_BANK)])
@@ -232,11 +252,12 @@ def bank_problem_at(index: int) -> Dict[str, Any]:
 def create_test_problems(
     coding_test_id: int,
     count: int,
+    *, randomized: bool = False,
 ) -> List[CodingProblem]:
     """Build ``CodingProblem`` rows from the question bank."""
     problems: List[CodingProblem] = []
-    for i in range(count):
-        bank = bank_problem_at(i)
+    selection = draw_problems(count) if randomized else [bank_problem_at(i) for i in range(count)]
+    for i, bank in enumerate(selection):
         problems.append(
             CodingProblem(
                 coding_test_id=coding_test_id,
@@ -254,7 +275,24 @@ def create_test_problems(
                 supported_languages=SUPPORTED_LANGUAGES,
             )
         )
+    if randomized and problems:
+        # Snapshot the time policy alongside private grading data. The executor
+        # reads only input and expected. Existing untimed papers have no policy.
+        first, *rest = problems[0].hidden_cases
+        problems[0].hidden_cases = [dict(first, duration_seconds=900 * count), *rest]
     return problems
+
+
+def seconds_left(test):
+    if not test.problems or not test.started_at:
+        return None
+    first = min(test.problems, key=lambda problem: problem.problem_index)
+    duration = (first.hidden_cases or [{}])[0].get("duration_seconds")
+    if duration is None:
+        return None
+    from math import ceil
+    deadline = test.started_at + timedelta(seconds=duration)
+    return max(0, ceil((deadline - datetime.utcnow()).total_seconds()))
 
 
 # ---------------------------------------------------------------------------

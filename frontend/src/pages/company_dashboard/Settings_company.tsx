@@ -1,293 +1,75 @@
-import { useState, ReactNode } from "react";
+import { useState } from "react";
 import CompanyLayout from "./CompanyLayout";
+import TwoFactor from "../../components/TwoFactor";
+import { usePreferences, type CompanyPreferences } from "../../lib/usePreferences";
 
-type TabType =
-  | "Interview"
-  | "AI"
-  | "Workflow"
-  | "Notifications"
-  | "Security";
+const tabs=["Interview","AI","Workflow","Notifications","Security"];
+const field="w-full bg-transparent border border-slate-400/50 rounded-xl p-3 mt-2";
+const action="px-4 py-2 bg-indigo-600 text-white rounded-xl disabled:opacity-50";
 
-export default function Setting (): JSX.Element {
-  const [activeTab, setActiveTab] = useState<TabType>("Interview");
-
-  return (
-    <CompanyLayout>
-      <div className="p-6 max-w-5xl text-gray-900 dark:text-white">
-        <h1 className="text-2xl font-bold mb-8">Settings</h1>
-
-        {/* Tabs */}
-        <div className="flex gap-4 mb-8 border-b border-gray-300 dark:border-gray-800 pb-3 overflow-x-auto">
-          {(["Interview", "AI", "Workflow", "Notifications", "Security"] as TabType[]).map(
-            (tab) => (
-              <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
-                  activeTab === tab
-                    ? "bg-indigo-600 text-white"
-                    : "text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-800"
-                }`}
-              >
-                {tab}
-              </button>
-            )
-          )}
-        </div>
-
-        {activeTab === "Interview" && <InterviewSettings />}
-        {activeTab === "AI" && <AISettings />}
-        {activeTab === "Workflow" && <WorkflowSettings />}
-        {activeTab === "Notifications" && <NotificationSettings />}
-        {activeTab === "Security" && <SecuritySettings />}
-      </div>
-    </CompanyLayout>
-  );
-}
-
-/* -------------------- INTERVIEW SETTINGS -------------------- */
-
-function InterviewSettings(): JSX.Element {
-  const [maxWarnings, setMaxWarnings] = useState<number>(3);
-  const [duration, setDuration] = useState<number>(30);
-  const [autoTerminate, setAutoTerminate] = useState<boolean>(true);
-
-  return (
-    <SettingsCard title="Interview Controls">
-      <SettingInput
-        label="Max Allowed Warnings"
-        value={maxWarnings}
-        onChange={setMaxWarnings}
-      />
-      <SettingInput
-        label="Default Interview Duration (minutes)"
-        value={duration}
-        onChange={setDuration}
-      />
-      <SettingToggle
-        label="Auto-terminate after max warnings"
-        value={autoTerminate}
-        onChange={setAutoTerminate}
-      />
-    </SettingsCard>
-  );
-}
-
-/* -------------------- AI SETTINGS -------------------- */
-
-function AISettings(): JSX.Element {
-  const [minScore, setMinScore] = useState<number>(6);
-  const [mode, setMode] = useState<string>("Balanced");
-
-  return (
-    <SettingsCard title="AI Configuration">
-      <SettingInput
-        label="Minimum Passing Score"
-        value={minScore}
-        onChange={setMinScore}
-      />
-
-      <div>
-        <label className="block text-sm mb-2 text-gray-600 dark:text-gray-400">
-          Evaluation Mode
-        </label>
-        <select
-          value={mode}
-          onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-            setMode(e.target.value)
-          }
-          className="
-            w-full px-4 py-2.5 rounded-xl border
-            bg-gray-100 text-gray-900
-            dark:bg-gray-800 dark:text-white
-            border-gray-300 dark:border-gray-700
-            focus:outline-none focus:ring-2 focus:ring-indigo-500
-          "
-        >
-          <option value="Balanced">Balanced</option>
-          <option value="Technical Focused">Technical Focused</option>
-          <option value="Communication Focused">
-            Communication Focused
-          </option>
-        </select>
-      </div>
-    </SettingsCard>
-  );
-}
-
-/* -------------------- WORKFLOW SETTINGS -------------------- */
-
-function WorkflowSettings(): JSX.Element {
-  const [stages, setStages] = useState<string[]>([
-    "Applied",
-    "Shortlisted",
-    "Interview",
-    "Hired",
-  ]);
-
-  const addStage = (): void => {
-    setStages([...stages, `Stage ${stages.length + 1}`]);
-  };
-
-  const updateStage = (index: number, value: string): void => {
-    const updated = [...stages];
-    updated[index] = value;
-    setStages(updated);
-  };
-
-  return (
-    <SettingsCard title="Hiring Workflow">
-      <div className="space-y-3">
-        {stages.map((stage, index) => (
-          <input
-            key={index}
-            value={stage}
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-              updateStage(index, e.target.value)
-            }
-            className="
-              w-full px-4 py-2.5 rounded-xl border
-              bg-gray-100 text-gray-900
-              dark:bg-gray-800 dark:text-white
-              border-gray-300 dark:border-gray-700
-              focus:outline-none focus:ring-2 focus:ring-indigo-500
-            "
-          />
-        ))}
-      </div>
-
-      <button
-        onClick={addStage}
-        className="mt-4 text-indigo-600 dark:text-indigo-400 font-medium"
-      >
-        + Add Stage
-      </button>
-    </SettingsCard>
-  );
-}
-
-/* -------------------- NOTIFICATIONS -------------------- */
-
-function NotificationSettings(): JSX.Element {
-  const [emailNewApplicants, setEmailNewApplicants] =
-    useState<boolean>(true);
-  const [emailFlagged, setEmailFlagged] = useState<boolean>(true);
-
-  return (
-    <SettingsCard title="Notification Preferences">
-      <SettingToggle
-        label="Email alerts for new applicants"
-        value={emailNewApplicants}
-        onChange={setEmailNewApplicants}
-      />
-      <SettingToggle
-        label="Email alerts for flagged interviews"
-        value={emailFlagged}
-        onChange={setEmailFlagged}
-      />
-    </SettingsCard>
-  );
-}
-
-/* -------------------- SECURITY -------------------- */
-
-function SecuritySettings(): JSX.Element {
-  const [twoFactor, setTwoFactor] = useState<boolean>(false);
-
-  return (
-    <SettingsCard title="Security">
-      <SettingToggle
-        label="Enable Two-Factor Authentication"
-        value={twoFactor}
-        onChange={setTwoFactor}
-      />
-
-      <button className="mt-6 text-red-500 font-medium">
-        Delete Company Account
-      </button>
-    </SettingsCard>
-  );
-}
-
-/* -------------------- REUSABLE COMPONENTS -------------------- */
-
-interface SettingsCardProps {
-  title: string;
-  children: ReactNode;
-}
-
-function SettingsCard({
-  title,
-  children,
-}: SettingsCardProps): JSX.Element {
-  return (
-    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 mb-8 text-gray-900 dark:text-white">
-      <h2 className="text-lg font-semibold mb-6">{title}</h2>
-      <div className="space-y-6">{children}</div>
+export default function Settings() {
+  const [tab,setTab]=useState(tabs[0]);
+  const {data,busy,error,notice,update,reload,save}=usePreferences<CompanyPreferences>();
+  if (!data) return <CompanyLayout>{error?<button onClick={reload}>{error} Retry</button>:<p>Loading settings...</p>}</CompanyLayout>;
+  const p=data.preferences;
+  function toggle(key:"auto_terminate"|"email_new_applicants"|"email_flagged",label:string) {
+    return <label className="flex justify-between gap-4 items-center">{label}
+      <input role="switch" type="checkbox" className="w-5 h-5 accent-indigo-500" checked={p[key]} onChange={e=>update({[key]:e.target.checked})}/></label>;
+  }
+  function number(key:"duration"|"max_warnings"|"min_score",label:string,min:number,max:number) {
+    return <label className="block">{label}
+      <input type="number" className={field} min={min} max={max} required value={Number.isNaN(p[key])?"":p[key]}
+        onChange={e=>update({[key]:e.target.valueAsNumber})}/></label>;
+  }
+  const invalid = p.stages.some(x=>!x.trim()) || new Set(p.stages.map(s=>s.trim().toLowerCase())).size!==p.stages.length;
+  const validRange = (value:number, min:number, max:number) =>
+    Number.isInteger(value) && value>=min && value<=max;
+  const limitsValid = validRange(p.max_warnings,1,20) && validRange(p.duration,5,480)
+    && validRange(p.min_score,0,10);
+  return <CompanyLayout><div className="max-w-4xl space-y-5 text-gray-900 dark:text-white">
+    <h1 className="text-2xl font-bold">Settings</h1>
+    <div className="flex flex-wrap gap-2">
+      {tabs.map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}
+        className={t===tab?action:"px-3 py-2 rounded-xl border border-slate-400/30"}>{t}</button>)}
     </div>
-  );
-}
-
-interface SettingToggleProps {
-  label: string;
-  value: boolean;
-  onChange: (v: boolean) => void;
-}
-
-function SettingToggle({
-  label,
-  value,
-  onChange,
-}: SettingToggleProps): JSX.Element {
-  return (
-    <div className="flex justify-between items-center">
-      <span>{label}</span>
-      <button
-        onClick={() => onChange(!value)}
-        className={`w-12 h-6 flex items-center rounded-full p-1 transition ${
-          value ? "bg-indigo-600" : "bg-gray-400"
-        }`}
-      >
-        <div
-          className={`bg-white w-4 h-4 rounded-full shadow-md transform transition ${
-            value ? "translate-x-6" : ""
-          }`}
-        />
-      </button>
-    </div>
-  );
-}
-
-interface SettingInputProps {
-  label: string;
-  value: number;
-  onChange: (v: number) => void;
-}
-
-function SettingInput({
-  label,
-  value,
-  onChange,
-}: SettingInputProps): JSX.Element {
-  return (
-    <div>
-      <label className="block text-sm mb-2 text-gray-600 dark:text-gray-400">
-        {label}
-      </label>
-      <input
-        type="number"
-        value={value}
-        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-          onChange(Number(e.target.value))
-        }
-        className="
-          w-full px-4 py-2.5 rounded-xl border
-          bg-gray-100 text-gray-900
-          dark:bg-gray-800 dark:text-white
-          border-gray-300 dark:border-gray-700
-          focus:outline-none focus:ring-2 focus:ring-indigo-500
-        "
-      />
-    </div>
-  );
+    <div hidden={tab!=="Security"}><TwoFactor enabled={data.two_factor} remaining={data.recovery_remaining}/></div>
+    {tab!=="Security" && <form className="p-5 rounded-2xl border border-slate-400/30 space-y-5" onSubmit={e=>{e.preventDefault();void save();}}>
+      <fieldset disabled={busy} className="space-y-5 min-w-0">
+        {tab==="Interview" && <>
+          <p>New hiring interviews keep the settings in effect when scheduled.</p>
+          {number("duration","Default interview duration in minutes",5,480)}
+          {number("max_warnings","Maximum interviewer-issued warnings",1,20)}
+          {toggle("auto_terminate","Cancel the scheduled interview at the warning limit")}
+        </>}
+        {tab==="AI" && <>
+          <p>Set the scoring rubric for new hiring interviews. Candidate practice scores remain private.</p>
+          {number("min_score","Minimum passing score out of 10",0,10)}
+          <label className="block">Evaluation mode
+            <select className={field+" dark:bg-slate-900"} value={p.mode} onChange={e=>update({mode:e.target.value})}>
+              {["Balanced","Technical Focused","Communication Focused"].map(x=><option key={x}>{x}</option>)}
+            </select>
+          </label>
+          <p className="text-sm">Balanced weights both ratings equally. Focused modes give the selected rating 70% of the score.</p>
+        </>}
+        {tab==="Workflow" && <>
+          <p>Set internal stages for applicant details. Existing stage assignments keep their names until reassigned.</p>
+          {p.stages.map((value,i)=><div className="flex gap-2" key={i}>
+            <input required maxLength={60} aria-label={"Stage "+(i+1)} value={value} className={field}
+              onChange={e=>update({stages:p.stages.map((s,j)=>i===j?e.target.value:s)})}/>
+            <button type="button" disabled={p.stages.length===1} onClick={()=>update({stages:p.stages.filter((_,j)=>i!==j)})}>Remove</button>
+          </div>)}
+          <button type="button" className={action} disabled={p.stages.length>=20} onClick={()=>update({stages:[...p.stages,""]})}>Add stage</button>
+        </>}
+        {tab==="Notifications" && <>
+          {toggle("email_new_applicants","Email alerts for new applicants")}
+          {toggle("email_flagged","Email alerts when an interview reaches the warning limit")}
+        </>}
+      </fieldset>
+      {invalid && <p role="alert">Each workflow stage must have a unique name.</p>}
+      {!limitsValid && <p role="alert">Check your whole-number limits. Duration must be 5 to 480 minutes, warnings 1 to 20, and score 0 to 10.</p>}
+      <button className={action} disabled={busy||invalid||!limitsValid}>{busy?"Saving...":"Save preferences"}</button>
+      {notice && <p role="status">{notice}</p>}
+      {error && <p role="alert" className="text-rose-500">{error}</p>}
+    </form>}
+  </div></CompanyLayout>;
 }

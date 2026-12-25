@@ -85,8 +85,8 @@ const SESSION_STORAGE_KEY = "recruito-chat-session";
 const SUGGESTIONS = [
   "How to improve my resume?",
   "Top skills for frontend developer?",
-  "How to crack technical interviews?",
-  "Best internships for AI/ML?",
+  "What should I prepare for this application?",
+  "What should I practice based on my recent assessments?",
 ];
 
 function makeGreeting(): DisplayMessage {
@@ -152,7 +152,7 @@ export default function AIChatbot() {
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const localIdRef = useRef(0);
+  const localIdRef = useRef(-1);
 
   const nextLocalId = useCallback((): number => {
     localIdRef.current -= 1;
@@ -161,7 +161,8 @@ export default function AIChatbot() {
 
   const selectedApplication = applications.find((a) => a.id === selectedAppId) ?? null;
   const hasConversation = messages.some((m) => m.role === "user");
-  const showSuggestions = !hasConversation && !sending && !historyLoading;
+  const busy = sending || initLoading || historyLoading;
+  const showSuggestions = !hasConversation && !busy;
 
   // ---------------------------------------------------------------------------
   // Session loading / deletion
@@ -169,6 +170,7 @@ export default function AIChatbot() {
 
   const loadSessionMessages = useCallback(async (sessionId: number): Promise<void> => {
     setHistoryLoading(true);
+    setMessages([]);
     try {
       const list = await api.get<ChatMessageOut[]>(`/chat/sessions/${sessionId}/messages`);
       setMessages(
@@ -234,7 +236,7 @@ export default function AIChatbot() {
 
         if (target) {
           setActiveSessionId(target.id);
-          if (target.application_id != null) setSelectedAppId(target.application_id);
+          setSelectedAppId(target.application_id);
           await loadSessionMessages(target.id);
         }
       } catch (e) {
@@ -254,6 +256,7 @@ export default function AIChatbot() {
 
   // Persist the active session so a page refresh restores the conversation.
   useEffect(() => {
+    if (initLoading) return;
     try {
       if (activeSessionId != null) {
         localStorage.setItem(SESSION_STORAGE_KEY, String(activeSessionId));
@@ -263,7 +266,7 @@ export default function AIChatbot() {
     } catch {
       // localStorage unavailable — refresh persistence is best-effort.
     }
-  }, [activeSessionId]);
+  }, [activeSessionId, initLoading]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -276,7 +279,7 @@ export default function AIChatbot() {
   const handleSend = useCallback(
     async (suggestionText?: string): Promise<void> => {
       const messageText = (suggestionText ?? input).trim();
-      if (!messageText || sending) return;
+      if (!messageText || busy) return;
 
       const userMessage: DisplayMessage = {
         id: nextLocalId(),
@@ -287,7 +290,7 @@ export default function AIChatbot() {
         created_at: new Date().toISOString(),
         kind: "normal",
       };
-      setMessages((prev) => [...prev, userMessage]);
+      setMessages((prev) => [...prev.filter(m => m.kind !== "error"), userMessage]);
       setInput("");
       setSending(true);
 
@@ -301,6 +304,7 @@ export default function AIChatbot() {
         const reply = await api.post<ChatReply>("/chat", payload);
 
         setActiveSessionId(reply.session_id);
+        setSelectedAppId(reply.application_id);
         setMessages((prev) => [
           ...prev,
           {
@@ -331,8 +335,9 @@ export default function AIChatbot() {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : "Something went wrong. Please try again.";
+        setInput(messageText);
         setMessages((prev) => [
-          ...prev,
+          ...prev.filter(m => m.id !== userMessage.id && m.kind !== "error"),
           {
             id: nextLocalId(),
             role: "assistant",
@@ -347,7 +352,7 @@ export default function AIChatbot() {
         setSending(false);
       }
     },
-    [input, sending, selectedAppId, activeSessionId, nextLocalId]
+    [input, busy, selectedAppId, activeSessionId, nextLocalId]
   );
 
   const handleInputChange = (e: ChangeEvent<HTMLTextAreaElement>): void => {
@@ -372,12 +377,12 @@ export default function AIChatbot() {
 
   const openSession = useCallback(
     async (session: ChatSession): Promise<void> => {
-      if (session.id === activeSessionId) return;
+      if (busy || session.id === activeSessionId) return;
       setActiveSessionId(session.id);
-      if (session.application_id != null) setSelectedAppId(session.application_id);
+      setSelectedAppId(session.application_id);
       await loadSessionMessages(session.id);
     },
-    [activeSessionId, loadSessionMessages]
+    [activeSessionId, busy, loadSessionMessages]
   );
 
   const startNewChat = (): void => {
@@ -394,7 +399,8 @@ export default function AIChatbot() {
     try {
       await api.del<void>(`/chat/sessions/${session.id}`);
     } catch {
-      // Deletion is best-effort; remove from the sidebar either way.
+      setInitError("Could not delete this conversation. Refresh and try again.");
+      return;
     }
     setSessions((prev) => prev.filter((s) => s.id !== session.id));
     if (activeSessionId === session.id) {
@@ -410,6 +416,7 @@ export default function AIChatbot() {
 
   const handleApplicationSelect = (e: ChangeEvent<HTMLSelectElement>): void => {
     const value = e.target.value;
+    startNewChat();
     setSelectedAppId(value === "" ? null : Number(value));
   };
 
@@ -417,7 +424,7 @@ export default function AIChatbot() {
   // Render
   // ---------------------------------------------------------------------------
 
-  const sendDisabled = sending || input.trim().length === 0;
+  const sendDisabled = busy || input.trim().length === 0;
 
   return (
     <div className="flex h-[88vh] w-full rounded-3xl overflow-hidden shadow-2xl bg-gradient-to-br from-[#0f172a] via-[#111827] to-[#0b1120] border border-white/10">
@@ -431,6 +438,7 @@ export default function AIChatbot() {
           </h2>
           <button
             onClick={startNewChat}
+            disabled={busy}
             title="New chat"
             className="text-white/60 hover:text-white hover:bg-white/10 h-8 w-8 flex items-center justify-center rounded-lg transition"
           >
@@ -471,6 +479,7 @@ export default function AIChatbot() {
                   <button
                     onClick={(e) => void deleteChatSession(e, session)}
                     title="Delete session"
+                    disabled={busy}
                     className="text-white/40 hover:text-red-400 opacity-0 group-hover:opacity-100 transition shrink-0"
                   >
                     <Trash2 size={14} />
@@ -483,7 +492,7 @@ export default function AIChatbot() {
       </div>
 
       {/* MAIN CHAT AREA */}
-      <div className="flex flex-col flex-1 p-10 relative min-w-0">
+      <div className="flex flex-col flex-1 p-3 sm:p-6 lg:p-10 relative min-w-0">
 
         {/* HEADER */}
         <div className="mb-6">
@@ -491,7 +500,7 @@ export default function AIChatbot() {
             RecruitO AI Assistant
           </h1>
           <p className="text-white/50 mt-1">
-            Your personal 24/7 career mentor
+            Gemini provides general coaching. Your account details and chat history stay in RecruitO.
           </p>
         </div>
 
@@ -509,9 +518,10 @@ export default function AIChatbot() {
               id="chat-application"
               value={selectedAppId != null ? String(selectedAppId) : ""}
               onChange={handleApplicationSelect}
-              disabled={sending}
-              className="flex-1 min-w-[220px] max-w-md px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-white/30 disabled:opacity-60"
+              disabled={busy}
+              className="flex-1 min-w-0 w-full sm:min-w-[220px] max-w-md px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-white/30 disabled:opacity-60"
             >
+              <option value="" className="bg-[#111827]">General career advice</option>
               {applications.map((app) => (
                 <option key={app.id} value={app.id} className="bg-[#111827]">
                   {app.job_title ?? `Application #${app.id}`}
@@ -521,7 +531,7 @@ export default function AIChatbot() {
             </select>
           ) : (
             <p className="text-white/40 text-sm">
-              No applications yet — I'll answer using your resume only.
+              No applications yet — I'll use your profile and offer general career guidance.
             </p>
           )}
 
@@ -554,7 +564,7 @@ export default function AIChatbot() {
               <button
                 key={s}
                 onClick={() => void handleSend(s)}
-                disabled={sending}
+                disabled={busy}
                 className="p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-sm transition disabled:opacity-60"
               >
                 {s}
@@ -670,7 +680,8 @@ export default function AIChatbot() {
               onKeyDown={handleKeyDown}
               rows={1}
               placeholder="Ask about skills, jobs, interview tips... (Enter to send, Shift+Enter for a new line)"
-              disabled={sending || initLoading}
+              maxLength={4000}
+              disabled={busy}
               className="flex-1 bg-transparent outline-none text-white placeholder-white/40 text-sm resize-none max-h-[120px] disabled:opacity-60"
             />
 

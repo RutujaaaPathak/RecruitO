@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import VideoAnswerRecorder, { InterviewCamera, type Transcript } from "./VideoAnswerRecorder";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
   Braces,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -20,10 +20,10 @@ import {
   Send,
   Terminal,
   Trophy,
-  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api } from "../../lib/api";
+import McqQuestionCard from "../../components/McqQuestionCard";
+import { api, NetworkError } from "../../lib/api";
 import { apiTime, parseApiDate } from "../../lib/datetime";
 import type { ApiDate } from "../../lib/datetime";
 import { useAuthStore } from "../../store/AuthStore";
@@ -32,8 +32,45 @@ import { useAuthStore } from "../../store/AuthStore";
 // Backend response shapes (mirror backend/app/schemas.py)
 // ---------------------------------------------------------------------------
 
+type Estimate = {topic:string; answered:number; ability:number|null; uncertainty:number|null};
+type AdaptiveReport = {method:string; stop:string; missing:number; progression:string[]; overall:Estimate; skills:Estimate[]};
+type Coaching = {adaptive?:AdaptiveReport; readiness:string; strengths:string[]; practice:string[]};
+
+function Feedback({id}:{id:number}) {
+  const [data,setData] = useState<Coaching>();
+  const [failed,setFailed] = useState(false);
+  useEffect(()=>{
+    let active=true;
+    api.get<Coaching>("/me/assessments/"+id+"/feedback")
+      .then(value=>{if(active)setData(value)})
+      .catch(()=>{if(active)setFailed(true)});
+    return ()=>{active=false};
+  },[id]);
+  if(!data)return <p role="status">{failed?"Reopen this submission to retry feedback.":"Loading feedback..."}</p>;
+  return <section className="rounded-2xl border border-white/10 p-5 space-y-3">
+    <h2 className="text-xl font-semibold">Your preparation summary</h2>
+    <p>Indicative readiness &mdash; {data.readiness}. The company makes the hiring decision.</p>
+    <p>Strengths &mdash; {data.strengths.join(", ") || "No consistent strength demonstrated yet."}</p>
+    {data.adaptive && <div className="space-y-3 rounded-xl bg-indigo-500/10 p-4">
+      <h3 className="font-semibold">{data.adaptive.method}</h3>
+      <p>Stopped at {data.adaptive.stop} · {data.adaptive.missing} unanswered. Missing answers add no ability evidence.</p>
+      <p>Ability is in logits relative to a medium item (0). Positive values suggest higher success. Smaller posterior SD means less uncertainty. These estimates do not certify competence.</p>
+      {[data.adaptive.overall,...data.adaptive.skills].map((v,i)=>
+        <div className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-2" key={i}>
+          <strong>{v.topic} · {v.answered} answered</strong>
+          <span>{v.ability===null?"Need at least 3 responses":"Ability "+v.ability+" · SD "+v.uncertainty}</span>
+        </div>)}
+      <h4>Difficulty progression</h4>
+      <ol className="flex flex-wrap gap-2">{data.adaptive.progression.map((d,i)=>
+        <li className="rounded-lg bg-white/10 px-2 py-1 text-sm" key={i}>{i+1} · {d}</li>)}</ol>
+    </div>}
+    <h3 className="font-semibold">Practice next</h3>
+    <ul className="list-disc pl-5">{data.practice.map((tip,i)=><li key={i}>{tip}</li>)}</ul>
+  </section>
+}
+
 type AssignmentStatus = "assigned" | "in_progress" | "submitted";
-type QuestionType = "mcq" | "coding";
+type QuestionType = "mcq" | "coding" | "interview";
 type SectionType =
   | "aptitude"
   | "technical"
@@ -98,32 +135,17 @@ interface CandidateAssessmentSectionDetailOut {
   questions: CandidateAssessmentQuestionOut[];
 }
 
-interface CodingTestCaseResultOut {
-  case_index: number;
-  passed: boolean;
-  status: string;
-  stdout: string;
-  stderr: string;
-  time_ms: number;
-}
-
 interface AssessmentAnswerOut {
   question_id: number;
   question_type: QuestionType;
   selected_option: number | null;
   language: string | null;
-  status: string | null;
-  passed_cases: number | null;
-  total_cases: number | null;
-  score: number | null;
-  execution_time_ms: number | null;
-  error_message: string | null;
-  results: CodingTestCaseResultOut[];
   created_at: string;
   updated_at: string;
 }
 
 interface CandidateAssessmentStartOut {
+  adaptive?: {position:number;limit:number} | null;
   attempt_id: number;
   assessment_id: number;
   title: string;
@@ -172,8 +194,6 @@ const SECTION_LABELS: Record<SectionType, string> = {
   hr: "HR",
   technical_interview: "Technical Interview",
 };
-
-const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"];
 
 function sectionLabel(sectionType: SectionType): string {
   return SECTION_LABELS[sectionType] ?? sectionType.replace(/_/g, " ");
@@ -333,9 +353,14 @@ export default function CompanyAssessments() {
     Record<number, AssessmentAnswerOut>
   >({});
 
+  const [example,setExample] = useState<{id:number;lang:string;code:string;message:string}>();
+  const [stream,setStream] = useState<MediaStream|null>(null);
+  const [recording,setRecording] = useState(false);
+  const [spoken,setSpoken] = useState<Transcript|null>(null);
   const [activeQ, setActiveQ] = useState(0);
 
   const [saving, setSaving] = useState(false);
+  const [sampleState, setSampleState] = useState<"running" | "retrying" | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [timerLeft, setTimerLeft] = useState<number | null>(null);
@@ -437,7 +462,9 @@ export default function CompanyAssessments() {
 
   const persistMcqDraft = (assessmentId: number, sel: Record<number, number>): void => {
     try {
-      localStorage.setItem(drafts.mcq(assessmentId), JSON.stringify(sel));
+      localStorage.setItem(drafts.mcq(assessmentId), JSON.stringify({
+        attempt: attempt?.attempt_id, selections: sel, baseline: savedSelections,
+      }));
     } catch {
       // localStorage unavailable — the server copy is the source of truth.
     }
@@ -476,6 +503,7 @@ export default function CompanyAssessments() {
         sel[answer.question_id] = answer.selected_option;
         savedSel[answer.question_id] = answer.selected_option;
       }
+      if (answer.question_type === "interview") verdicts[answer.question_id] = answer;
       if (answer.language) {
         verdicts[answer.question_id] = answer;
         savedLangs[answer.question_id] = answer.language;
@@ -484,15 +512,19 @@ export default function CompanyAssessments() {
 
     // Local drafts are a resilience net: the backend never returns the stored
     // code, so a re-entered coding editor restores its draft from localStorage.
-    // Server answers are authoritative — drafts only fill unanswered questions.
+    // Restore pending edits only when the server answer still matches their baseline.
     try {
       const raw = localStorage.getItem(drafts.mcq(data.assessment_id));
       if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, number>;
-        for (const key of Object.keys(parsed)) {
-          const qid = Number(key);
-          if (sel[qid] === undefined && Number.isInteger(qid)) {
-            sel[qid] = parsed[key];
+        const draft = JSON.parse(raw);
+        const choices = draft.selections ?? draft;
+        if (draft.attempt === undefined || draft.attempt === data.attempt_id) {
+          for (const q of data.sections.flatMap(section => section.questions)) {
+            const value = choices[q.id];
+            if (q.options && Number.isInteger(value) && value >= 0 && value < q.options.length &&
+                sel[q.id] === draft.baseline?.[q.id]) {
+              sel[q.id] = value;
+            }
           }
         }
       }
@@ -537,12 +569,17 @@ export default function CompanyAssessments() {
     setSavedCode({});
     setSavedLang(savedLangs);
     setVerdictByQ(verdicts);
-    setActiveQ(0);
+    const pending = data.sections.flatMap(section => section.questions)
+      .findIndex(q => sel[q.id] !== savedSel[q.id]);
+    setActiveQ(Math.max(0, pending));
     setTimerLeft(null);
     setActionError(null);
   };
 
   const resetAttemptState = (): void => {
+    setSpoken(null);
+    setExample(undefined);
+    setRecording(false);
     setAttempt(null);
     setMcqSelections({});
     setSavedSelections({});
@@ -680,9 +717,23 @@ export default function CompanyAssessments() {
   // -------------------------------------------------------------------------
 
   const saveCurrentAnswer = async (): Promise<void> => {
-    if (!attempt || !currentItem) return;
+    // Adaptive responses become final only through the explicit lock control.
+    if (!attempt || attempt.adaptive || !currentItem) return;
     const question = currentItem.question;
 
+    if (question.question_type === "interview") {
+      if (recording) throw new Error("Stop recording and wait for transcription first.");
+      if (!spoken) return;
+      setSaving(true);
+      try {
+        const answer=await api.post<AssessmentAnswerOut>("/me/assessments/"+attempt.assessment_id+"/voice",{
+          question_id:question.id,answer_text:spoken.text,proof:spoken.proof
+        });
+        setVerdictByQ(prev=>({...prev,[question.id]:answer}));
+        setSpoken(null);
+      } finally {setSaving(false)}
+      return;
+    }
     if (question.question_type === "mcq") {
       const selected = mcqSelections[question.id];
       if (selected === undefined) return;
@@ -816,18 +867,28 @@ export default function CompanyAssessments() {
   useEffect(() => {
     if (view !== "active" || !attempt?.deadline_at) return;
 
+    let retryAt = 0;
+    let delay = 4000;
     const tick = (): void => {
       const deadlineAt = apiTime(attempt.deadline_at);
       if (deadlineAt === null) return;
-      const remaining = Math.floor((deadlineAt - Date.now()) / 1000);
+      const now = Date.now();
+      const remaining = Math.max(0, Math.ceil((deadlineAt - now) / 1000));
       setTimerLeft(remaining);
-      if (remaining <= 0 && !submittingRef.current) {
+      if (!remaining && !submittingRef.current && now >= retryAt) {
+        retryAt = now + delay;
+        delay = Math.min(delay * 2, 30000);
         void submitRef.current(true);
       }
     };
     tick();
     const interval = window.setInterval(tick, 1000);
-    return () => window.clearInterval(interval);
+    const reconnect = () => { retryAt = 0; tick(); };
+    window.addEventListener("online", reconnect);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("online", reconnect);
+    };
   }, [view, attempt?.deadline_at]);
 
   // -------------------------------------------------------------------------
@@ -928,6 +989,7 @@ export default function CompanyAssessments() {
   const backButton = (label: string) => (
     <button
       onClick={() => void backToList()}
+      disabled={!!attempt?.adaptive && (saving || submitting)}
       className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
@@ -1263,10 +1325,9 @@ export default function CompanyAssessments() {
         )}
 
         <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/50 text-sm">
-          Multiple-choice answers are saved as you go. Coding answers are
-          graded against the test cases when you save them, so you know how
-          many you pass before submitting. Correct answers and hidden test
-          cases are never shown.
+          Answers are saved as you go. Correct answers, scores, and results are
+          shared by the company after review and are never shown during the
+          assessment.
         </div>
 
         <div className="flex flex-wrap justify-end gap-3">
@@ -1446,8 +1507,9 @@ export default function CompanyAssessments() {
             <h3 className="text-base font-semibold flex items-center gap-2">
               <Cpu size={17} className="text-violet-400" /> Your solution
             </h3>
-            <label className="text-xs text-white/50">Language</label>
+            <label htmlFor="coding-language" className="text-xs text-white/50">Language</label>
             <select
+              id="coding-language"
               value={lang}
               onChange={(e) => setLanguage(question, e.target.value)}
               disabled={saving || submitting}
@@ -1471,6 +1533,33 @@ export default function CompanyAssessments() {
           />
 
           <div className="flex flex-wrap items-center gap-3 mt-4">
+            {!!question.sample_cases?.length && <Button disabled={!code.trim() || saving || submitting}
+              onClick={async()=>{
+                if(!attempt)return;
+                setSaving(true);
+                setActionError(null);
+                setExample(undefined);
+                setSampleState("running");
+                const session = useAuthStore.getState().token;
+                const run = () => api.post<{examples:string[]}>("/me/assessments/"+attempt.assessment_id+"/samples",
+                  {question_id:question.id,language:lang,code});
+                try {
+                  // Samples have no database side effects. Never replay grades or submissions here.
+                  const result = await run().catch(async error => {
+                    if (!(error instanceof NetworkError) || !navigator.onLine) throw error;
+                    setSampleState("retrying");
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    if (!session || session !== useAuthStore.getState().token || submittingRef.current) throw error;
+                    return run();
+                  });
+                  setExample({id:question.id,lang,code,message:result.examples.map((s,i)=>"Example "+(i+1)+" - "+s.replace(/_/g," ")).join(", ")});
+                } catch(err){setActionError(errMessage(err,"Example run failed."))}
+                finally{setSampleState(null);setSaving(false)}
+              }}>
+                {sampleState && <Loader2 size={16} className="animate-spin" />}
+                {sampleState === "retrying" ? "Retrying examples..." : sampleState ? "Running examples..." : "Run examples"}
+              </Button>}
+            {example?.id===question.id && example.lang===lang && example.code===code && <p role="status">{example.message}</p>}
             <Button
               onClick={() => {
                 void saveCurrentAnswer().catch((e) =>
@@ -1482,12 +1571,12 @@ export default function CompanyAssessments() {
               disabled={saving || submitting}
               className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
             >
-              {saving ? (
+              {saving && !sampleState ? (
                 <Loader2 size={16} className="animate-spin" />
               ) : (
                 <Play size={16} />
               )}
-              Save &amp; Grade
+              {saving && !sampleState ? "Grading..." : "Save & Grade"}
             </Button>
             <span className="text-xs text-white/40">
               Saving runs your code against the test cases — you can re-submit
@@ -1496,67 +1585,15 @@ export default function CompanyAssessments() {
           </div>
 
           {verdict && (
-            <div className="mt-5">
-              <div className="flex flex-wrap items-center gap-3 mb-3">
-                <h4 className="text-sm font-semibold text-white/80">
-                  Grading results
-                </h4>
-                <span
-                  className={`text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border ${
-                    verdict.status === "passed"
-                      ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                      : verdict.status === "failed"
-                      ? "bg-yellow-500/15 border-yellow-500/30 text-yellow-300"
-                      : "bg-red-500/15 border-red-500/30 text-red-300"
-                  }`}
-                >
-                  {verdict.status === "passed"
-                    ? "All cases passed"
-                    : verdict.status === "failed"
-                    ? `${verdict.passed_cases ?? 0}/${verdict.total_cases ?? 0} passed`
-                    : "Error"}
-                </span>
-                {verdict.score != null && (
-                  <span className="text-xs text-white/50">
-                    Score{" "}
-                    <span className="text-white font-semibold">
-                      {verdict.score}%
-                    </span>
-                  </span>
-                )}
-              </div>
-
-              {verdict.status === "error" && verdict.error_message && (
-                <pre className="bg-black/40 rounded-lg p-3 text-red-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap mb-3">
-                  {verdict.error_message}
-                </pre>
-              )}
-
-              <div className="space-y-2">
-                {verdict.results.map((r) => (
-                  <div
-                    key={r.case_index}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                      r.passed
-                        ? "bg-emerald-500/5 border-emerald-500/20"
-                        : "bg-red-500/5 border-red-500/20"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 text-sm">
-                      {r.passed ? (
-                        <CheckCircle2 size={15} className="text-emerald-400" />
-                      ) : (
-                        <XCircle size={15} className="text-red-400" />
-                      )}
-                      Test case {r.case_index + 1}
-                    </span>
-                    <span className="text-[11px] text-white/40 uppercase tracking-wider">
-                      {r.status.replace(/_/g, " ")} • {r.time_ms} ms
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <p role="status" className="mt-5 text-sm text-white/70">
+              {savedCode[question.id] === code && savedLang[question.id] === lang
+                ? "Answer saved. Results will be shared by the company after review."
+                : !code.trim()
+                  ? "Your previous submission is still saved. Enter code to replace it."
+                  : savedCode[question.id] === undefined
+                    ? "A previous answer is saved. Review the restored draft before submitting."
+                    : "Unsaved changes. Save and grade again to update your answer."}
+            </p>
           )}
         </div>
       </div>
@@ -1608,7 +1645,28 @@ export default function CompanyAssessments() {
       );
     }
 
+    const adaptive = attempt.adaptive;
     const question = currentItem?.question ?? null;
+    const lockAnswer = async () => {
+      if (!question || saving || submitting) return;
+      setActionError(null);
+      setSaving(true);
+      try {
+        await api.post("/me/assessments/"+attempt.assessment_id+"/answers", {
+          question_id:question.id, selected_option:mcqSelections[question.id]
+        });
+        const next = await api.get<CandidateAssessmentAttemptOut>("/me/assessments/"+attempt.assessment_id+"/attempt");
+        clearDrafts(attempt);
+        setAttempt(next);
+        restoreAttempt(next);
+        if (next.status==="submitted") {
+          setView("completed");
+          await loadList();
+        }
+      } catch(e) {
+        setActionError(errMessage(e,"Unable to confirm this answer.")+" Reopen the assessment to check saved progress.");
+      } finally {setSaving(false)}
+    };
     const timerDanger =
       timerLeft != null && timerLeft <= 60 && !submitting && !saving;
 
@@ -1644,14 +1702,15 @@ export default function CompanyAssessments() {
                 : ""}
             </p>
           </div>
+          {adaptive ? <span>Adaptive · Question {adaptive.position} of up to {adaptive.limit}</span> :
           <span className="text-sm text-white/60">
             <span className="text-white font-semibold">{answeredCount}</span> of{" "}
             {totalQuestions} answered
-          </span>
+          </span>}
         </div>
 
         {/* Progress bar */}
-        <div>
+        {adaptive ? <p className="rounded-xl bg-indigo-500/15 p-4">Each answer locks when you continue. The next question depends on previous responses. The test submits automatically at the configured stopping point or deadline.</p> : <div>
           <div className="flex items-center justify-between text-xs text-white/50 mb-1.5">
             <span>Your progress</span>
             <span>{Math.round(progress)}%</span>
@@ -1664,7 +1723,7 @@ export default function CompanyAssessments() {
               transition={{ duration: 0.5 }}
             />
           </div>
-        </div>
+        </div>}
 
         {actionError && <ErrorBanner message={actionError} />}
 
@@ -1672,6 +1731,7 @@ export default function CompanyAssessments() {
           <WarnBanner message="Less than a minute left — your answers will be auto-submitted when the timer runs out." />
         )}
 
+        {!adaptive && <>
         {/* Section pills */}
         <div className="flex flex-wrap gap-2">
           {activeSections.map((section, index) => {
@@ -1711,72 +1771,49 @@ export default function CompanyAssessments() {
             Jump to question
           </p>
           {renderQuestionMap()}
-        </div>
+        </div></>}
 
         {question && (
           <motion.div
             key={`${currentItem?.section.id}-${question.id}`}
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-6 rounded-2xl bg-white/5 border border-white/10"
           >
-            {question.question_type === "coding" ? (
-              renderCodingQuestion(question)
-            ) : (
-              <div>
-                <h2 className="text-xl leading-relaxed font-medium flex gap-3 mb-6">
-                  <HelpCircle size={22} className="text-violet-400 shrink-0 mt-1" />
-                  <span>{question.question_text}</span>
-                </h2>
-
-                <div className="space-y-3">
-                  {(question.options ?? []).map((option, optionIndex) => {
-                    const isSelected = mcqSelections[question.id] === optionIndex;
-                    return (
-                      <button
-                        key={optionIndex}
-                        type="button"
-                        onClick={() => selectOption(question, optionIndex)}
-                        disabled={submitting || saving}
-                        className={`w-full text-left p-4 rounded-xl border transition flex items-start gap-3 ${
-                          isSelected
-                            ? "bg-violet-500/15 border-violet-500/40"
-                            : "bg-white/5 border-white/10 hover:bg-white/10"
-                        }`}
-                      >
-                        <span
-                          className={`shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold border ${
-                            isSelected
-                              ? "bg-violet-500 text-white border-violet-400"
-                              : "border-white/20 text-white/50"
-                          }`}
-                        >
-                          {OPTION_LETTERS[optionIndex]}
-                        </span>
-                        <span className="text-white/85 leading-relaxed">
-                          {option}
-                        </span>
-                        {isSelected && (
-                          <CheckCircle2
-                            size={18}
-                            className="ml-auto shrink-0 text-violet-400 mt-0.5"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <p className="mt-4 text-xs text-white/35">
-                  {mcqSelections[question.id] !== undefined
-                    ? `Selected ${OPTION_LETTERS[mcqSelections[question.id]]} — you can change your answer before submitting`
-                    : "Correct answers are never shown during the test."}
-                </p>
+            {question.question_type === "interview" ? (
+              <section className="space-y-4 rounded-2xl bg-white/5 p-5">
+                <h2 className="text-xl font-medium">{question.question_text}</h2>
+                {verdictByQ[question.id] && <p>Answer saved. Record again to replace it.</p>}
+                <InterviewCamera onStream={setStream}/>
+                <VideoAnswerRecorder localOnly stream={stream} enabled={!saving && !submitting}
+                  endpoint={"/me/assessments/"+attempt.assessment_id+"/questions/"+question.id+"/transcribe"}
+                  onBusy={setRecording} onText={setSpoken}/>
+                <Button disabled={recording || !spoken || saving || submitting}
+                  onClick={()=>void saveCurrentAnswer().catch(e=>setActionError(errMessage(e,"Unable to save response.")))}>
+                  {saving?"Saving...":"Save spoken answer"}
+                </Button>
+              </section>
+            ) : question.question_type === "coding" ? (
+              <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+                {renderCodingQuestion(question)}
               </div>
+            ) : (
+              <McqQuestionCard
+                questionText={question.question_text}
+                options={question.options ?? []}
+                selectedOption={mcqSelections[question.id]}
+                categoryLabel={question.category ?? undefined}
+                disabled={submitting || saving}
+                onSelect={(optionIndex) => selectOption(question, optionIndex)}
+              />
             )}
           </motion.div>
         )}
 
+        {adaptive ? <Button onClick={()=>void lockAnswer()}
+          disabled={saving || submitting || timerLeft===0 || !question || mcqSelections[question.id]===undefined}
+          className="w-full bg-indigo-600 text-white">
+          {saving?"Saving…":adaptive.position===adaptive.limit?"Lock answer and submit":"Lock answer and continue"}
+        </Button> : <>
         {/* Navigation */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <Button
@@ -1806,7 +1843,7 @@ export default function CompanyAssessments() {
             ) : null}
             <Button
               onClick={() => void submitTest(false)}
-              disabled={submitting || saving || timerLeft === 0}
+              disabled={recording || submitting || saving || timerLeft === 0}
               className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
             >
               {submitting ? (
@@ -1820,7 +1857,7 @@ export default function CompanyAssessments() {
               )}
             </Button>
           </div>
-        </div>
+        </div></>}
       </div>
     );
   };
@@ -1842,136 +1879,24 @@ export default function CompanyAssessments() {
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-4xl font-bold flex items-center gap-3">
-              <Trophy size={32} className="text-yellow-400" /> Assessment
-              Submitted
-            </h1>
-            <p className="text-white/50 mt-2">
-              {title} · {company}
-            </p>
+        <div className="p-8 rounded-2xl bg-white/5 border border-white/10 space-y-4">
+          <h1 className="text-3xl font-bold flex items-center gap-3">
+            <Trophy size={30} className="text-yellow-400" /> Assessment Submitted
+          </h1>
+          <p className="text-white/60">
+            {title} · {company}
+          </p>
+          <p className="text-white/50 text-sm">
+            Submitted {formatDate(submittedAt)}
+          </p>
+          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm">
+            Your submission has been recorded. The company will review it and
+            share any next steps. Detailed scores remain private.
           </div>
-          <div className="text-right">
-            <span className="text-white/50 text-sm block">
-              Submitted {formatDate(submittedAt)}
-            </span>
-            <span className="text-3xl font-bold text-white/80">
-              {attempt ? attempt.answers.length : 0}
-            </span>
-            <span className="block text-[11px] text-white/40 uppercase tracking-wider">
-              of {totalQuestions} answered
-            </span>
-          </div>
-        </div>
-
-        <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm">
-          Your assessment has been submitted. The company will review your
-          answers — you can see what you submitted below.
+          {(attempt || selected) && <Feedback key={(attempt || selected)!.assessment_id} id={(attempt || selected)!.assessment_id}/>}
         </div>
 
         {actionError && <ErrorBanner message={actionError} />}
-
-        {!attempt ? (
-          <ErrorBanner message="The submitted assessment could not be loaded." />
-        ) : (
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="space-y-6"
-          >
-            {activeSections.length === 0 ? (
-              <p className="text-white/50">
-                No questions were found in this assessment.
-              </p>
-            ) : (
-              activeSections.map((section) => {
-                const answersByQ = new Map(
-                  attempt.answers.map((ans) => [ans.question_id, ans])
-                );
-                return (
-                  <div
-                    key={section.id}
-                    className="p-6 rounded-2xl bg-white/5 border border-white/10"
-                  >
-                    <div className="flex flex-wrap items-center gap-2 mb-4">
-                      <SectionTypeChip sectionType={section.section_type} />
-                      <h2 className="text-lg font-semibold">{section.title}</h2>
-                    </div>
-                    <div className="space-y-3">
-                      {section.questions.map((q, index) => {
-                        const answer = answersByQ.get(q.id);
-                        const answered =
-                          answer &&
-                          (answer.selected_option !== null ||
-                            answer.language != null);
-                        return (
-                          <div
-                            key={q.id}
-                            className="p-4 rounded-xl bg-black/20 border border-white/10"
-                          >
-                            <div className="flex items-start gap-3">
-                              {answered ? (
-                                <CheckCircle2
-                                  size={17}
-                                  className="text-emerald-400 mt-0.5 shrink-0"
-                                />
-                              ) : (
-                                <span className="w-[17px] h-[17px] rounded-full border-2 border-white/20 mt-1 shrink-0" />
-                              )}
-                              <div className="min-w-0">
-                                <p className="text-sm text-white/70">
-                                  {index + 1}. {q.question_text}
-                                </p>
-                                {answer && q.question_type === "mcq" && (
-                                  <p className="text-sm text-white/50 mt-2">
-                                    Your answer:{" "}
-                                    <span className="text-white">
-                                      {OPTION_LETTERS[answer.selected_option ?? -1] ??
-                                        "—"}
-                                    </span>
-                                    {answer.selected_option != null &&
-                                    q.options?.[answer.selected_option]
-                                      ? ` — ${q.options[answer.selected_option]}`
-                                      : ""}
-                                  </p>
-                                )}
-                                {answer && q.question_type === "coding" && (
-                                  <div className="flex flex-wrap items-center gap-2 mt-2">
-                                    <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-white/10 border-white/10 text-white/60">
-                                      {answer.status === "passed"
-                                        ? "Passed"
-                                        : answer.status === "failed"
-                                        ? "Attempted"
-                                        : "Error"}{" "}
-                                      · {answer.passed_cases ?? 0}/
-                                      {answer.total_cases ?? 0} cases
-                                    </span>
-                                    <span className="text-xs text-white/40">
-                                      {answer.language}
-                                      {answer.execution_time_ms != null
-                                        ? ` • ${answer.execution_time_ms} ms`
-                                        : ""}
-                                    </span>
-                                  </div>
-                                )}
-                                {!answered && (
-                                  <p className="text-xs text-white/35 mt-2">
-                                    Not answered
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </motion.div>
-        )}
       </div>
     );
   };

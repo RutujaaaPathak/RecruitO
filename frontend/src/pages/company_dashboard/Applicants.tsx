@@ -49,7 +49,7 @@ export default function Applicants() {
             className="
               bg-white dark:bg-gray-900
               border border-gray-200 dark:border-gray-800
-              rounded-2xl overflow-hidden
+              rounded-2xl overflow-x-auto
               shadow-sm
             "
           >

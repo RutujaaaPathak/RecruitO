@@ -1,4 +1,6 @@
+import VideoAnswerRecorder, { InterviewCamera, type Transcript } from "./VideoAnswerRecorder";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import type { FormEvent } from "react";
 import { motion } from "framer-motion";
 import {
@@ -27,7 +29,6 @@ import {
   Trophy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { api } from "../../lib/api";
 
 // ---------------------------------------------------------------------------
@@ -53,6 +54,7 @@ interface MockInterviewQuestionOut {
 }
 
 interface EvaluationOut {
+  expected_answer?: string | null;
   score: number;
   correctness: string;
   strengths: string[];
@@ -87,6 +89,7 @@ interface MockInterviewReportOut {
 }
 
 interface MockInterviewListOut {
+  interview_type: Round;
   id: number;
   application_id: number;
   job_title: string | null;
@@ -102,6 +105,7 @@ interface MockInterviewListOut {
 }
 
 interface MockInterviewDetailOut {
+  interview_type: Round;
   id: number;
   application_id: number;
   user_id: number;
@@ -144,6 +148,9 @@ interface ApplicationData {
 // ---------------------------------------------------------------------------
 
 const CATEGORY_LABELS: Record<string, string> = {
+  communication: "Communication",
+  motivation: "Motivation",
+  work_experience: "Work experience",
   technical: "Technical",
   project_experience: "Project Experience",
   problem_solving: "Problem Solving",
@@ -182,6 +189,7 @@ function scoreFill(score: number): string {
 function listOutFromDetail(detail: MockInterviewDetailOut): MockInterviewListOut {
   return {
     id: detail.id,
+    interview_type: detail.interview_type,
     application_id: detail.application_id,
     job_title: detail.job_title,
     company_name: detail.company_name,
@@ -202,7 +210,17 @@ function listOutFromDetail(detail: MockInterviewDetailOut): MockInterviewListOut
 
 type View = "loading" | "home" | "active" | "report";
 
+type Round = "hr" | "technical";
+
 export default function MockInterview() {
+  const [params] = useSearchParams();
+  const round = params.get("type") === "hr" ? "hr" : "technical";
+  return <InterviewRound key={round} round={round} />;
+}
+
+function InterviewRound({ round }: { round: Round }) {
+  const title = round === "hr" ? "HR Interview" : "Technical Interview";
+  const questionCard = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>("loading");
 
   const [apps, setApps] = useState<ApplicationData[]>([]);
@@ -218,7 +236,9 @@ export default function MockInterview() {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [reportLoadingId, setReportLoadingId] = useState<number | null>(null);
 
-  const [answer, setAnswer] = useState("");
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [answer, setAnswer] = useState<Transcript | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [ending, setEnding] = useState(false);
   const [expandedSources, setExpandedSources] = useState(false);
@@ -232,17 +252,17 @@ export default function MockInterview() {
   const refreshSessions = useCallback(async (): Promise<void> => {
     try {
       const data = await api.get<MockInterviewListOut[]>("/mock-interviews");
-      setSessions(data);
+      setSessions(data.filter((session) => session.interview_type === round));
     } catch {
       // Best-effort refresh; the home screen still renders from last state.
     }
-  }, []);
+  }, [round]);
 
   const openInterview = useCallback(async (id: number): Promise<void> => {
     const data = await api.get<MockInterviewDetailOut>(`/mock-interviews/${id}`);
     setDetail(data);
     setReport(data.report);
-    setAnswer("");
+    setAnswer(null);
     setActionError(null);
     setExpandedSources(false);
     if (data.status === "completed") {
@@ -260,12 +280,13 @@ export default function MockInterview() {
     const init = async (): Promise<void> => {
       setInitError(null);
       try {
-        const [appsData, sessionsData] = await Promise.all([
+        const [appsData, allSessions] = await Promise.all([
           api.get<ApplicationData[]>("/applications"),
           api.get<MockInterviewListOut[]>("/mock-interviews"),
         ]);
         if (cancelled) return;
         setApps(appsData);
+        const sessionsData = allSessions.filter((s) => s.interview_type === round);
         setSessions(sessionsData);
 
         const inProgress = sessionsData.filter((s) => s.status === "in_progress");
@@ -286,7 +307,7 @@ export default function MockInterview() {
     return () => {
       cancelled = true;
     };
-  }, [openInterview]);
+  }, [openInterview, round]);
 
   // -------------------------------------------------------------------------
   // Actions
@@ -298,10 +319,11 @@ export default function MockInterview() {
     try {
       const data = await api.post<MockInterviewDetailOut>("/mock-interviews", {
         application_id: appId,
+        interview_type: round,
       });
       setDetail(data);
       setReport(data.report);
-      setAnswer("");
+      setAnswer(null);
       setExpandedSources(false);
       setSessions((prev) => [listOutFromDetail(data), ...prev]);
       setView("active");
@@ -329,12 +351,7 @@ export default function MockInterview() {
     setReportLoadingId(session.id);
     setActionError(null);
     try {
-      const rep = await api.get<MockInterviewReportOut>(
-        `/mock-interviews/${session.id}/report`
-      );
-      setReport(rep);
-      setDetail(null);
-      setView("report");
+      await openInterview(session.id);
     } catch (e) {
       setActionError(errMessage(e, "Failed to load the report"));
     } finally {
@@ -359,7 +376,7 @@ export default function MockInterview() {
     setView("home");
     setDetail(null);
     setReport(null);
-    setAnswer("");
+    setAnswer(null);
     setActionError(null);
     setExpandedSources(false);
     await refreshSessions();
@@ -368,7 +385,7 @@ export default function MockInterview() {
   const submitAnswer = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     const current = detail?.current_question;
-    const text = answer.trim();
+    const text = answer?.text.trim() ?? "";
     if (!detail || !current || submitting || ending || text.length === 0) return;
 
     setSubmitting(true);
@@ -376,10 +393,10 @@ export default function MockInterview() {
     try {
       const res = await api.post<MockInterviewAnswerResponse>(
         `/mock-interviews/${detail.id}/answer`,
-        { answer_text: text }
+        { answer_text: text, question_id: current.id, proof: answer?.proof }
       );
       setDetail(res.interview);
-      setAnswer("");
+      setAnswer(null);
       setExpandedSources(false);
       if (res.report) {
         setReport(res.report);
@@ -511,6 +528,7 @@ export default function MockInterview() {
   const backButton = (label: string) => (
     <button
       onClick={() => void backToHome()}
+      disabled={submitting || ending || recordingBusy}
       className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
@@ -522,17 +540,22 @@ export default function MockInterview() {
   // -------------------------------------------------------------------------
 
   const renderHome = () => (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-4xl font-bold flex items-center gap-3">
+          <h1 className="text-2xl sm:text-4xl font-bold flex items-center gap-3">
             <Sparkles size={32} className="text-violet-400" />
-            AI Mock Interview
+            {title}
           </h1>
           <p className="text-white/50 mt-2">
-            Practice a structured, AI-moderated interview for the roles you've
-            applied to — with instant feedback on every answer.
+            Allow camera and microphone access. Record each answer, check the transcript and retake
+            if needed. Gemini evaluates the redacted transcript on submission. Audio stays local.
           </p>
+          {round === "hr" && (
+            <Link className="inline-block mt-3 text-violet-300 underline" to="/dashboard/video-interview?type=hr">
+              Open HR video practice and reports
+            </Link>
+          )}
         </div>
       </div>
 
@@ -541,7 +564,7 @@ export default function MockInterview() {
 
       {/* ACTIVE SESSIONS */}
       {inProgressSessions.length > 0 && (
-        <div className="p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
+        <div className="p-4 sm:p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
           <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
             <Clock size={18} className="text-violet-300" /> In progress
           </h2>
@@ -598,7 +621,7 @@ export default function MockInterview() {
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: index * 0.05 }}
-                  className="p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition flex flex-col gap-3"
+                  className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition flex flex-col gap-3"
                 >
                   <div>
                     <h3 className="text-lg font-semibold">
@@ -637,7 +660,7 @@ export default function MockInterview() {
                     <Button
                       size="sm"
                       onClick={() => void startInterview(app.id)}
-                      disabled={isStarting}
+                      disabled={startingId !== null}
                       className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto"
                     >
                       {isStarting ? (
@@ -645,7 +668,7 @@ export default function MockInterview() {
                       ) : (
                         <Play size={14} />
                       )}
-                      Start Mock Interview
+                      {isStarting ? "Preparing questions..." : "Start " + title}
                     </Button>
                   )}
                 </motion.div>
@@ -728,8 +751,8 @@ export default function MockInterview() {
   const renderActive = () => {
     if (!detail || !currentQuestion) {
       return (
-        <div className="space-y-8">
-          <h1 className="text-4xl font-bold">Mock Interview</h1>
+        <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
+          <h1 className="text-2xl sm:text-4xl font-bold">Mock Interview</h1>
           <ErrorBanner message="Could not load the current interview." />
         </div>
       );
@@ -737,14 +760,14 @@ export default function MockInterview() {
 
     const qNumber = currentQuestion.question_index + 1;
     const submitDisabled =
-      submitting || ending || answer.trim().length === 0;
+      submitting || ending || recordingBusy || !answer?.proof;
 
     return (
-      <div className="space-y-8">
+      <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           {backButton("Back to sessions")}
           <span className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-white/10 text-white/70 border border-white/10">
-            <Clock size={13} className="text-yellow-400" /> In Progress
+            <Clock size={13} className="text-yellow-400" /> {title} in progress
           </span>
         </div>
 
@@ -785,15 +808,16 @@ export default function MockInterview() {
 
         {actionError && <ErrorBanner message={actionError} />}
 
+        {answeredCount > 1 && <AnswerReview items={detail.answered.slice(0, -1)} />}
         {/* Evaluation of the just-answered question (if any) */}
         {lastAnswered && currentQuestion.id !== lastAnswered.question.id && (
           <motion.div
             ref={nextQuestionRef}
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20"
+            className="p-4 sm:p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20"
           >
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap gap-2 items-center justify-between mb-3">
               <h3 className="font-semibold text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 size={17} />
                 Answered · Question{" "}
@@ -813,7 +837,7 @@ export default function MockInterview() {
 
             <button
               onClick={() =>
-                nextQuestionRef.current?.scrollIntoView({
+                questionCard.current?.scrollIntoView({
                   behavior: "smooth",
                   block: "start",
                 })
@@ -827,9 +851,10 @@ export default function MockInterview() {
 
         {/* Question card */}
         <motion.div
+          ref={questionCard}
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-6 rounded-2xl bg-white/5 border border-white/10"
+          className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10"
         >
           <div className="flex flex-wrap items-center gap-2 mb-4">
             <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
@@ -855,20 +880,22 @@ export default function MockInterview() {
 
           <SourcesSection question={currentQuestion} />
 
+          <p className="mt-4 text-sm text-white/60">
+            {round === "hr" ? "Describe the situation, your actions and the outcome." :
+              "Explain your approach, why you chose it and how you would verify it."}
+            {" "}Submitted answers are saved and cannot be edited.
+          </p>
           <form onSubmit={(e) => void submitAnswer(e)} className="mt-5">
-            <Textarea
-              value={answer}
-              onChange={(e) => setAnswer(e.target.value)}
-              placeholder="Write your answer here... (the more specific you are, the better the feedback)"
-              rows={5}
-              maxLength={6000}
-              disabled={submitting || ending}
-              className="min-h-32 bg-white/5 border-white/10 text-white placeholder:text-white/40 focus-visible:border-white/30"
+            <InterviewCamera onStream={setStream} />
+            <VideoAnswerRecorder
+              key={currentQuestion.id}
+              stream={stream}
+              enabled={!submitting && !ending}
+              endpoint={"/mock-interviews/" + detail.id + "/questions/" + currentQuestion.id + "/transcribe"}
+              onBusy={setRecordingBusy}
+              onText={setAnswer}
             />
-            <div className="flex items-center justify-between mt-3">
-              <span className="text-white/30 text-xs">
-                {answer.length} / 6000
-              </span>
+            <div className="flex flex-wrap gap-2 justify-end mt-3">
               <Button
                 type="submit"
                 disabled={submitDisabled}
@@ -880,7 +907,7 @@ export default function MockInterview() {
                     answer...
                   </>
                 ) : (
-                  "Submit Answer"
+                  qNumber === detail.max_questions ? "Submit and see report" : "Submit Answer"
                 )}
               </Button>
             </div>
@@ -895,7 +922,7 @@ export default function MockInterview() {
                 void endInterview();
               }
             }}
-            disabled={ending || submitting}
+            disabled={ending || submitting || recordingBusy}
             className="border-red-500/30 text-red-300 hover:bg-red-500/10"
           >
             {ending ? (
@@ -912,7 +939,7 @@ export default function MockInterview() {
     const rep = report;
 
     return (
-      <div className="space-y-8">
+      <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           {backButton("Back")}
           <Button
@@ -925,8 +952,8 @@ export default function MockInterview() {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold flex items-center gap-3">
-              <Trophy size={32} className="text-yellow-400" /> Interview Report
+            <h1 className="text-2xl sm:text-4xl font-bold flex items-center gap-3">
+              <Trophy size={32} className="text-yellow-400" /> {title} Report
             </h1>
             <p className="text-white/50 mt-2">
               {detail?.job_title || "Role"} · {detail?.company_name || "Company"}
@@ -951,12 +978,7 @@ export default function MockInterview() {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
-            {rep.generated_by === "fallback" && (
-              <div className="p-4 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm">
-                This report was generated with a fallback evaluator because the
-                AI service was unavailable.
-              </div>
-            )}
+            {detail && <AnswerReview items={detail.answered} />}
             {rep.notice && (
               <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
                 {rep.notice}
@@ -965,11 +987,18 @@ export default function MockInterview() {
 
             {/* Category scores */}
             {rep.category_scores.length > 0 ? (
-              <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10">
                 <h2 className="text-lg font-semibold mb-4">
                   Scores by category
                 </h2>
-                <div className="h-64">
+                <div className="sm:hidden space-y-2">
+                  {rep.category_scores.map((item) => (
+                    <div key={item.category} className="flex justify-between gap-2">
+                      <span>{categoryLabel(item.category)}</span><span>{item.score}/10</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden sm:block h-64">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={rep.category_scores}>
                       <CartesianGrid
@@ -1020,7 +1049,7 @@ export default function MockInterview() {
 
             {/* Summary */}
             {rep.summary && (
-              <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10">
                 <h2 className="text-lg font-semibold mb-2">Summary</h2>
                 <p className="text-white/70 leading-relaxed">{rep.summary}</p>
               </div>
@@ -1029,7 +1058,7 @@ export default function MockInterview() {
             <div className="grid md:grid-cols-2 gap-6">
               {/* Strengths */}
               {rep.strengths.length > 0 && (
-                <div className="p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
+                <div className="p-4 sm:p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
                   <h2 className="text-lg font-semibold mb-3 text-emerald-300 flex items-center gap-2">
                     <CheckCircle2 size={18} /> Strengths
                   </h2>
@@ -1046,7 +1075,7 @@ export default function MockInterview() {
 
               {/* Weaknesses */}
               {rep.weaknesses.length > 0 && (
-                <div className="p-6 rounded-2xl bg-red-500/5 border border-red-500/20">
+                <div className="p-4 sm:p-6 rounded-2xl bg-red-500/5 border border-red-500/20">
                   <h2 className="text-lg font-semibold mb-3 text-red-300 flex items-center gap-2">
                     <ChevronDown size={18} /> Weaknesses
                   </h2>
@@ -1064,7 +1093,7 @@ export default function MockInterview() {
 
             {/* Recommended topics */}
             {rep.recommended_topics.length > 0 && (
-              <div className="p-6 rounded-2xl bg-blue-500/5 border border-blue-500/20">
+              <div className="p-4 sm:p-6 rounded-2xl bg-blue-500/5 border border-blue-500/20">
                 <h2 className="text-lg font-semibold mb-3 text-blue-300 flex items-center gap-2">
                   <BookOpen size={18} /> Recommended preparation topics
                 </h2>
@@ -1123,6 +1152,25 @@ export default function MockInterview() {
 // Evaluation panel (shared by the active + resume views)
 // ---------------------------------------------------------------------------
 
+function AnswerReview({ items }: { items: AnsweredQuestionOut[] }) {
+  if (!items.length) return null;
+  return (
+    <details className="rounded-2xl border border-white/10 bg-white/5 p-4">
+      <summary className="cursor-pointer font-medium">Review submitted answers ({items.length})</summary>
+      {items.map(({ question, answer, evaluation }) => (
+        <details key={question.id} className="border-t border-white/10 mt-4 pt-4">
+          <summary className="cursor-pointer text-violet-200">
+            {question.question_index + 1}. {categoryLabel(question.category)} &middot; {evaluation.score}/10
+          </summary>
+          <p className="mt-4">{question.question_text}</p>
+          <p className="my-4 whitespace-pre-wrap text-white/75">{answer}</p>
+          <EvaluationPanel evaluation={evaluation} />
+        </details>
+      ))}
+    </details>
+  );
+}
+
 function EvaluationPanel({ evaluation }: { evaluation: EvaluationOut }) {
   const sections: Array<{
     label: string;
@@ -1161,13 +1209,13 @@ function EvaluationPanel({ evaluation }: { evaluation: EvaluationOut }) {
         </div>
       )}
 
-      {evaluation.generated_by === "fallback" && (
-        <p className="text-yellow-400/90 text-xs">
-          This evaluation used a fallback evaluator because the AI service was
-          unavailable.
-          {evaluation.notice ? ` ${evaluation.notice}` : ""}
-        </p>
+      {evaluation.expected_answer && (
+        <details className="rounded-xl bg-violet-500/10 p-4 text-sm">
+          <summary className="cursor-pointer font-medium text-violet-200">Expected answer</summary>
+          <p className="mt-2 leading-relaxed">{evaluation.expected_answer}</p>
+        </details>
       )}
+      {evaluation.notice && <p className="text-white/60 text-xs">{evaluation.notice}</p>}
 
       <div className="grid sm:grid-cols-3 gap-3">
         {sections.map(

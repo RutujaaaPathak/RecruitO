@@ -70,6 +70,14 @@ def _user(db, id, role=models.RoleEnum.user, active=True, name=None):
     )
     db.add(u)
     db.flush()
+    if role == models.RoleEnum.user:
+        company = db.query(models.Company).order_by(models.Company.id).first()
+        if company:
+            job = models.Job(company_id=company.id, title="Synthetic role")
+            db.add(job)
+            db.flush()
+            db.add(models.Application(user_id=u.id, job_id=job.id))
+            db.flush()
     return u
 
 
@@ -92,6 +100,27 @@ def _assessment(db, company, title="Backend Screening", **kw):
     kw.setdefault("status", models.CompanyAssessmentStatusEnum.published)
     a = models.Assessment(company_id=company.id, title=title, **kw)
     db.add(a)
+    db.flush()
+    section = models.AssessmentSection(
+        assessment_id=a.id,
+        section_type=models.AssessmentSectionTypeEnum.aptitude,
+        title="Aptitude",
+        section_order=1,
+        marks=10,
+    )
+    db.add(section)
+    db.flush()
+    db.add(
+        models.AssessmentQuestion(
+            section_id=section.id,
+            question_type=models.AssessmentQuestionTypeEnum.mcq,
+            question_text="Which sorting algorithm is stable?",
+            question_order=1,
+            options=["Merge sort", "Quick sort"],
+            correct_index=0,
+            marks=5,
+        )
+    )
     db.flush()
     return a
 

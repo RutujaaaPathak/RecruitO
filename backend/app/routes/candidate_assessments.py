@@ -7,6 +7,10 @@ from sqlalchemy.orm import Session
 from app.deps import get_db
 from app.auth import RoleChecker
 from app import models, schemas
+from app.services.assessment_snapshot import (
+    snapshot_assessment,
+    snapshot_sections,
+)
 
 router = APIRouter(prefix="/me/assessments", tags=["candidate-assessments"])
 
@@ -73,7 +77,7 @@ def start_unavailable_reason(
 
 
 def _my_assignment(
-    db: Session, user: models.User, assessment_id: int
+    db: Session, user: models.User, assessment_id: int, *, lock=False
 ) -> models.AssessmentAssignment:
     """Return the candidate's own assignment for an assessment.
 
@@ -81,14 +85,13 @@ def _my_assignment(
     another candidate's assessment is all indistinguishable (404), so another
     candidate's assignment can never be reached by changing an id.
     """
-    assignment = (
-        db.query(models.AssessmentAssignment)
-        .filter(
-            models.AssessmentAssignment.assessment_id == assessment_id,
-            models.AssessmentAssignment.candidate_id == user.id,
-        )
-        .first()
+    query = db.query(models.AssessmentAssignment).filter(
+        models.AssessmentAssignment.assessment_id == assessment_id,
+        models.AssessmentAssignment.candidate_id == user.id,
     )
+    if lock:
+        query = query.populate_existing().with_for_update()
+    assignment = query.first()
     if assignment is None:
         raise HTTPException(status_code=404, detail="Assessment not found")
     return assignment
@@ -99,18 +102,19 @@ def _candidate_out(
     assessment: models.Assessment,
     company: models.Company,
 ) -> schemas.CandidateAssessmentAssignmentOut:
+    paper = snapshot_assessment(assignment.paper_snapshot) or assessment
     return schemas.CandidateAssessmentAssignmentOut(
         id=assignment.id,
         assessment_id=assignment.assessment_id,
-        title=assessment.title,
-        description=assessment.description,
-        instructions=assessment.instructions,
+        title=paper.title,
+        description=paper.description,
+        instructions=paper.instructions,
         company_name=company.name,
-        duration_minutes=assessment.duration_minutes,
-        starts_at=assessment.starts_at,
-        ends_at=assessment.ends_at,
+        duration_minutes=paper.duration_minutes,
+        starts_at=paper.starts_at,
+        ends_at=paper.ends_at,
         status=assignment.status,
-        unavailable_reason=start_unavailable_reason(assignment, assessment),
+        unavailable_reason=start_unavailable_reason(assignment, paper),
         assigned_at=assignment.assigned_at,
         started_at=assignment.started_at,
         submitted_at=assignment.submitted_at,
@@ -120,11 +124,25 @@ def _candidate_out(
 
 
 def _sections_out(
-    db: Session, assessment_id: int
+    db: Session, assignment: models.AssessmentAssignment
 ) -> list[schemas.CandidateAssessmentSectionOut]:
+    snapshot = assignment.paper_snapshot
+    if snapshot:
+        return [
+            schemas.CandidateAssessmentSectionOut(
+                id=s.id,
+                section_type=s.section_type,
+                title=s.title,
+                section_order=s.section_order,
+            )
+            for s in snapshot_sections(snapshot) or []
+        ]
+
     sections = (
         db.query(models.AssessmentSection)
-        .filter(models.AssessmentSection.assessment_id == assessment_id)
+        .filter(
+            models.AssessmentSection.assessment_id == assignment.assessment_id
+        )
         .order_by(models.AssessmentSection.section_order)
         .all()
     )
@@ -190,5 +208,5 @@ def get_my_assessment(
         **_candidate_out(
             assignment, assignment.assessment, assignment.assessment.company
         ).model_dump(),
-        sections=_sections_out(db, assessment_id),
+        sections=_sections_out(db, assignment),
     )

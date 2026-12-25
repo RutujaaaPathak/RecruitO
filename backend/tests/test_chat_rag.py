@@ -249,11 +249,12 @@ def test_fallback_on_llm_error_is_grounded():
         assert invented not in reply_lower
 
 
-def test_fallback_default_llm_unconfigured(monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-    result = generate_chat_reply(_ctx(), _conversation(("user", "Hi")))
-    assert result["generated_by"] == "fallback"
-    assert "LLM_API_KEY" in result["notice"]
+def test_missing_gemini_configuration(monkeypatch):
+    import pytest
+    from app.services.rag_chat import ChatUnavailable
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(ChatUnavailable, match="not configured"):
+        generate_chat_reply(_ctx(), _conversation(("user", "Hi")))
 
 
 def test_fallback_with_no_resume_does_not_invent_experience():

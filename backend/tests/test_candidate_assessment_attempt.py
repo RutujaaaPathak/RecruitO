@@ -333,9 +333,9 @@ def test_attempt_restores_saved_answers_in_question_order(db, fake_executor):
     assert out.answers[0].selected_option == 3
     assert out.answers[1].question_type == models.AssessmentQuestionTypeEnum.coding
     assert out.answers[1].language == "python"
-    assert out.answers[1].passed_cases == 2
-    assert out.answers[1].total_cases == 2
-    assert out.answers[1].status == "passed"
+    assert "score" not in out.answers[1].model_dump()
+    assert "status" not in out.answers[1].model_dump()
+    assert "passed_cases" not in out.answers[1].model_dump()
 
     # The candidate whose attempt it is can re-enter repeatedly.
     again = get_my_attempt(assessment.id, candidate, db)

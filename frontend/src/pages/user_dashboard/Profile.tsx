@@ -1,3 +1,4 @@
+import SkillVerification from "../../components/SkillVerification";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "../../lib/api";
@@ -135,7 +136,7 @@ export default function Profile() {
     <div className="max-w-6xl space-y-8">
 
       {/* HEADER */}
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap gap-3 justify-between items-center">
         <div>
           <h1 className="text-4xl font-bold">Profile</h1>
           <p className="text-white/50">
@@ -173,7 +174,7 @@ export default function Profile() {
       <div className="p-10 rounded-3xl bg-white/5 border border-white/10 backdrop-blur-xl shadow-2xl">
 
         {/* TOP SECTION */}
-        <div className="flex items-center gap-8 mb-10">
+        <div className="flex flex-wrap items-center gap-4 sm:gap-8 mb-10">
 
           <div className="w-24 h-24 rounded-full bg-gradient-to-r from-violet-600 to-blue-600 flex items-center justify-center text-3xl font-bold">
             {initials}
@@ -287,7 +288,7 @@ export default function Profile() {
         </div>
 
       </div>
-
+      <SkillVerification key={JSON.stringify([profile?.id,profile?.skills,resume?.uploaded_at])}/>
     </div>
   );
 }

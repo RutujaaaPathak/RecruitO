@@ -1,11 +1,16 @@
 # pyrefly: ignore [missing-import]
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.deps import get_db
 from app.auth import RoleChecker
 from app import models, schemas
-from app.services.code_executor import MAX_CODE_LENGTH, execute_code
+from app.services.coding_guides import GUIDES
+from app.services.code_executor import (
+    MAX_CODE_LENGTH, SandboxUnavailableError, execute_code, prepare_code_runner,
+)
 from app.services.coding_tests import (
     create_test_problems,
     finalize_test,
@@ -14,6 +19,7 @@ from app.services.coding_tests import (
     is_test_answerable,
     pass_threshold,
     problem_count,
+    seconds_left,
     time_limit_seconds,
 )
 
@@ -103,6 +109,22 @@ def _submission_out(sub: models.CodingSubmission) -> schemas.CodingSubmissionOut
     )
 
 
+def _first_solve(problem, submission):
+    method = (problem.guide_usage or {}).get("first_solve")
+    if method in ("independent", "hints", "answer", "unknown"):
+        return method
+    return "unknown" if submission and submission.status == "passed" else None
+
+
+def _solve_summary(test: models.CodingTest) -> schemas.CodingSolveSummary:
+    submissions = {s.problem_id: s for s in test.submissions}
+    counts = {}
+    for problem in test.problems:
+        key = _first_solve(problem, submissions.get(problem.id)) or "unsolved"
+        counts[key] = counts.get(key, 0) + 1
+    return schemas.CodingSolveSummary(**counts)
+
+
 def _problem_out(
     problem: models.CodingProblem,
     submission: models.CodingSubmission | None = None,
@@ -120,6 +142,8 @@ def _problem_out(
         constraints=problem.constraints,
         sample_cases=list(problem.sample_cases or []),
         supported_languages=list(problem.supported_languages or []),
+        guide_views=(problem.guide_usage or {}).get("views", []),
+        first_solve=_first_solve(problem, submission),
         submission=_submission_out(submission) if submission else None,
     )
 
@@ -141,6 +165,7 @@ def _detail(test: models.CodingTest) -> schemas.CodingTestDetailOut:
     job_title, company_name = _job_label(test)
 
     return schemas.CodingTestDetailOut(
+        remaining_seconds=seconds_left(test) if is_test_answerable(test) else None,
         id=test.id,
         application_id=test.application_id,
         user_id=test.user_id,
@@ -149,6 +174,7 @@ def _detail(test: models.CodingTest) -> schemas.CodingTestDetailOut:
         status=test.status,
         total_problems=test.total_problems,
         solved_count=test.solved_count,
+        solve_summary=_solve_summary(test),
         score=test.score,
         passed=test.passed,
         pass_percentage=test.pass_percentage,
@@ -173,6 +199,7 @@ def _list_out(test: models.CodingTest) -> schemas.CodingTestListOut:
         status=test.status,
         total_problems=test.total_problems,
         solved_count=test.solved_count,
+        solve_summary=_solve_summary(test),
         score=test.score,
         passed=test.passed,
         pass_percentage=test.pass_percentage,
@@ -186,6 +213,20 @@ def _list_out(test: models.CodingTest) -> schemas.CodingTestListOut:
 # ---------------------------------------------------------------------------
 # Enforcement helpers
 # ---------------------------------------------------------------------------
+
+def _expire(db, test):
+    if is_test_answerable(test) and seconds_left(test) == 0:
+        db.refresh(test, with_for_update=True)
+        if is_test_answerable(test):
+            finalize_test(test)
+            db.commit()
+
+
+def _check_runner(result):
+    if (result.error or result.compile_stderr == "Sandbox unavailable"
+            or any(case.exit_code == -1 and case.status == "runtime_error" for case in result.test_results)):
+        raise HTTPException(503, "Code runner unavailable. Start Docker Desktop and retry. No score was saved.")
+
 
 def _ensure_answerable(test: models.CodingTest) -> None:
     """Raise when the test may no longer accept code runs/subs."""
@@ -223,6 +264,7 @@ def start_coding_test(
     deterministic question bank. Hidden grading cases stay server-side."""
     application = _owned_application(db, current_user, payload.application_id)
 
+    db.refresh(application, with_for_update=True)
     existing = (
         db.query(models.CodingTest)
         .filter(
@@ -234,6 +276,8 @@ def start_coding_test(
         .first()
     )
     if existing is not None:
+        _expire(db, existing)
+    if existing is not None and is_test_answerable(existing):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -241,6 +285,13 @@ def start_coding_test(
                 f"(test {existing.id}). Resume it instead of starting a new one."
             ),
         )
+
+    try:
+        prepare_code_runner()
+    except SandboxUnavailableError:
+        raise HTTPException(
+            503, "Code runner unavailable. Check Docker Desktop and the runner image. Your timer has not started."
+        ) from None
 
     total = problem_count()
     test = models.CodingTest(
@@ -254,7 +305,7 @@ def start_coding_test(
     db.add(test)
     db.flush()
 
-    for problem in create_test_problems(test.id, total):
+    for problem in create_test_problems(test.id, total, randomized=True):
         db.add(problem)
     db.commit()
     db.refresh(test)
@@ -264,6 +315,38 @@ def start_coding_test(
 # ---------------------------------------------------------------------------
 # Run code against the problem's public sample cases (ephemeral)
 # ---------------------------------------------------------------------------
+
+@router.post("/{test_id}/problems/{problem_index}/guide/{item}")
+def coding_guide(
+    test_id: int,
+    problem_index: int,
+    item: Literal["hint1", "hint2", "python", "java", "cpp"],
+    current_user: models.User = Depends(candidate_only),
+    db: Session = Depends(get_db),
+):
+    """Only disclose the explicitly requested help for an owned mock problem."""
+    test = _owned_test(db, current_user, test_id)
+    problem = get_problem_by_index(test, problem_index)
+    guide = GUIDES.get(problem.title) if problem else None
+    if not guide:
+        raise HTTPException(status_code=404, detail="No guide for this problem")
+    # Use the same lock order as submission so concurrent tabs cannot lose views.
+    db.refresh(test, with_for_update=True)
+    db.refresh(problem, with_for_update=True)
+    usage = dict(problem.guide_usage or {"legacy": True})
+    views = sorted(set(usage.get("views", [])) | {item})
+    problem.guide_usage = {**usage, "views": views}
+    db.commit()
+    if item.startswith("hint"):
+        return {"views": views, "hint": guide["hints"][int(item[-1]) - 1]}
+    return {
+        "views": views,
+        "code": guide[item],
+        "approach": guide["approach"],
+        "time": guide["time"],
+        "space": guide["space"],
+    }
+
 
 @router.post("/{test_id}/run", response_model=schemas.CodingRunOut)
 def run_coding_code(
@@ -275,6 +358,7 @@ def run_coding_code(
     """Compile + run candidate code against the SAMPLE cases only. Nothing is
     persisted — this is the candidate's "try it" loop."""
     test = _owned_test(db, current_user, test_id)
+    _expire(db, test)
     _ensure_answerable(test)
     _ensure_code_valid(payload)
 
@@ -292,6 +376,7 @@ def run_coding_code(
         time_limit=problem.time_limit_seconds or time_limit_seconds(),
     )
 
+    _check_runner(result)
     return schemas.CodingRunOut(
         problem_index=problem.problem_index,
         language=payload.language,
@@ -326,6 +411,7 @@ def submit_coding_code(
     persist the attempt. Hidden-case inputs/outputs are never returned; only
     the overall verdict, pass counts, score, and per-case statuses are."""
     test = _owned_test(db, current_user, test_id)
+    _expire(db, test)
     _ensure_answerable(test)
     _ensure_code_valid(payload)
 
@@ -349,6 +435,7 @@ def submit_coding_code(
             cases,
             time_limit=problem.time_limit_seconds or time_limit_seconds(),
         )
+        _check_runner(result)
         passed_cases = sum(1 for r in result.test_results if r.passed)
         total_cases = len(result.test_results)
         compile_error = result.compile_error
@@ -383,6 +470,24 @@ def submit_coding_code(
         else []
     )
 
+    # Serialize a submission with finish/expiry. Only code received before
+    # the deadline is eligible. Never write into a finalized attempt.
+    db.refresh(test, with_for_update=True)
+    _ensure_answerable(test)
+    if status_val == "passed":
+        db.refresh(problem, with_for_update=True)
+        usage = dict(problem.guide_usage or {"legacy": True})
+        if "first_solve" not in usage:
+            views = set(usage.get("views", []))
+            if usage.get("legacy"):
+                method = "unknown"
+            elif views.intersection({"python", "java", "cpp"}):
+                method = "answer"
+            elif views:
+                method = "hints"
+            else:
+                method = "independent"
+            problem.guide_usage = {**usage, "first_solve": method}
     # Upsert: one submission per (test, problem).
     existing = get_submission(test, problem.id)
     if existing is None:
@@ -416,6 +521,9 @@ def submit_coding_code(
         existing.results = per_case
         submission = existing
 
+    db.flush()
+    db.expire(test, ["submissions"])
+    test.solved_count = sum(sub.status == "passed" for sub in test.submissions)
     db.commit()
     db.refresh(submission)
     submission.problem = problem
@@ -436,6 +544,7 @@ def finish_coding_test(
     completed test returns its stored results without re-finalizing."""
     test = _owned_test(db, current_user, test_id)
 
+    db.refresh(test, with_for_update=True)
     if test.status == models.CodingTestStatusEnum.in_progress:
         finalize_test(test)
         db.commit()
@@ -452,10 +561,20 @@ def list_coding_tests(
     """List the candidate's coding tests, newest first."""
     tests = (
         db.query(models.CodingTest)
+        .options(
+            selectinload(models.CodingTest.problems).load_only(
+                models.CodingProblem.id, models.CodingProblem.guide_usage
+            ),
+            selectinload(models.CodingTest.submissions).load_only(
+                models.CodingSubmission.problem_id, models.CodingSubmission.status
+            ),
+        )
         .filter(models.CodingTest.user_id == current_user.id)
         .order_by(models.CodingTest.created_at.desc())
         .all()
     )
+    for test in tests:
+        _expire(db, test)
     return [_list_out(t) for t in tests]
 
 
@@ -467,6 +586,7 @@ def get_coding_test(
 ):
     """Return the test detail with its problems and per-problem submissions."""
     test = _owned_test(db, current_user, test_id)
+    _expire(db, test)
     return _detail(test)
 
 

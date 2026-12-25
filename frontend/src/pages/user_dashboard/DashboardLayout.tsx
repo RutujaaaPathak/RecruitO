@@ -1,5 +1,6 @@
 import { useNavigate, NavLink, Outlet } from "react-router-dom";
-import { useEffect } from "react";
+import { api } from "../../lib/api";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useAuthStore } from "../../store/AuthStore";
@@ -7,6 +8,7 @@ import NotificationsBell from "../../components/NotificationsBell";
 
 export default function DashboardLayout() {
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
   const logout = useAuthStore((state) => state.logout);
   const name = useAuthStore((state) => state.name);
 
@@ -21,15 +23,12 @@ export default function DashboardLayout() {
         .toUpperCase()
     : "U";
 
-  // Apply saved theme on mount
   useEffect(() => {
-    const savedTheme = localStorage.getItem("theme");
-
-    if (savedTheme === "light") {
-      document.documentElement.classList.remove("dark");
-    } else {
-      document.documentElement.classList.add("dark");
-    }
+    let live = true;
+    api.get<{preferences:{dark_mode:boolean}}>("/settings").then(({preferences}) => {
+      if (live) document.documentElement.classList.toggle("dark", preferences.dark_mode);
+    }).catch(() => { if (live) document.documentElement.classList.add("dark"); });
+    return () => {live=false;};
   }, []);
 
   const navGroups: {
@@ -46,6 +45,7 @@ export default function DashboardLayout() {
         { name: "Applications", path: "/dashboard/applications" },
         { name: "Interview", path: "/dashboard/interview" },
         { name: "Resume", path: "/dashboard/resume" },
+        { name: "Career Roadmap", path: "/dashboard/career-roadmap" },
         { name: "AI Chatbot", path: "/dashboard/chatbot" },
       ],
     },
@@ -70,7 +70,14 @@ export default function DashboardLayout() {
     <div className="flex min-h-screen bg-[#0f172a] text-white transition-colors duration-300">
 
       {/* ================= SIDEBAR ================= */}
-      <aside className="w-64 bg-[#0b1120] border-r border-white/5 p-6 flex flex-col">
+      {menuOpen && (
+        <button aria-label="Close navigation" className="fixed inset-0 z-40 bg-black/60 md:hidden"
+          onClick={() => setMenuOpen(false)} />
+      )}
+      <aside className={`w-64 bg-slate-50 dark:bg-[#0b1120] text-slate-900 dark:text-white border-r border-slate-200 dark:border-white/5 p-6 flex-col ${
+        menuOpen ? "flex fixed inset-y-0 left-0 z-50 overflow-y-auto md:static" : "hidden md:flex"
+      }`}>
+        <button className="md:hidden self-end p-2" onClick={() => setMenuOpen(false)}>Close menu</button>
 
         <h2 className="text-xl font-semibold mb-10 tracking-wide">
           RecruitO
@@ -80,7 +87,7 @@ export default function DashboardLayout() {
           {navGroups.map((group) => (
             <div key={group.label ?? `core-${group.items[0].path}`} className="space-y-2">
               {group.label && (
-                <p className="px-4 pt-4 text-[11px] font-semibold uppercase tracking-widest text-white/40">
+                <p className="px-4 pt-4 text-[11px] font-semibold uppercase tracking-widest text-slate-500 dark:text-white/50">
                   {group.label}
                 </p>
               )}
@@ -88,12 +95,13 @@ export default function DashboardLayout() {
                 <NavLink
                   key={item.path}
                   to={item.path}
+                  onClick={() => setMenuOpen(false)}
                   end={item.path === "/dashboard"}
                   className={({ isActive }) =>
                     `block px-4 py-2 rounded-lg transition-all ${
                       isActive
                         ? "bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-lg"
-                        : "hover:bg-white/5"
+                        : "hover:bg-slate-200 dark:hover:bg-white/5"
                     }`
                   }
                 >
@@ -117,16 +125,19 @@ export default function DashboardLayout() {
       </aside>
 
       {/* ================= MAIN CONTENT ================= */}
-      <div className="flex-1 p-10">
+      <div className="min-w-0 flex-1 p-4 sm:p-6 lg:p-10">
 
         {/* Top Header */}
-        <div className="flex justify-between items-center mb-10">
-          <h1 className="text-3xl font-semibold">
+        <div className="flex justify-between items-center mb-10 bg-slate-50 dark:bg-transparent text-slate-900 dark:text-white rounded-xl px-2 dark:px-0">
+          <button aria-expanded={menuOpen} className="md:hidden px-2 py-3 text-violet-700 dark:text-violet-200" onClick={() => setMenuOpen(true)}>
+              Menu
+          </button>
+          <h1 className="text-base font-semibold sm:text-3xl">
             User Dashboard
           </h1>
 
           {/* Notifications */}
-          <NotificationsBell buttonClassName="hover:bg-white/5 text-gray-300" />
+          <NotificationsBell buttonClassName="hover:bg-slate-200 dark:hover:bg-white/5 text-gray-700 dark:text-gray-300" />
 
           {/* Profile Avatar */}
           <Avatar

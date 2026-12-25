@@ -11,6 +11,7 @@ export interface Applicant {
  * Shape returned by the backend /applications endpoints (ApplicationOut).
  */
 export interface ApiApplication {
+  hiring_stage?: string | null;
   id: number;
   job_id: number;
   user_id: number;

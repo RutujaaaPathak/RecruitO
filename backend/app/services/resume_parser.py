@@ -86,6 +86,13 @@ def normalize_skill(skill: str) -> str:
     return s
 
 
+# Only public vocabulary is precomputed. Never retain resumes or question text.
+_NORMALIZED_ALIASES = tuple(
+    (alias, _normalize(alias.replace("-", " ").replace(".", " ")))
+    for alias in _SKILL_ALIASES
+)
+
+
 def extract_skills_from_text(text: str) -> List[str]:
     """Return the list of known skills present in the given raw text.
 
@@ -96,45 +103,15 @@ def extract_skills_from_text(text: str) -> List[str]:
     norm = _normalize(text)
     if not norm:
         return []
-    # Tokenize on spaces; keep only meaningful tokens. This lets us verify each
-    # alias as a whole phrase within the normalized resume.
-    tokens = norm.split(" ")
+    # Normalization already collapses whitespace. Padding enforces token
+    # boundaries for both single terms and contiguous multi-word phrases.
+    padded = " " + norm + " "
     found: List[str] = []
-
-    def token_contains(alias_norm: str) -> bool:
-        if not alias_norm:
-            return False
-        parts = alias_norm.split(" ")
-        n = len(parts)
-        if n <= 1:
-            return parts[0] in tokens
-        # Multi-word phrases: look for the contiguous sequence of tokens.
-        for i in range(len(tokens) - n + 1):
-            if tokens[i : i + n] == parts:
-                return True
-        return False
-
-    for alias in _SKILL_ALIASES:
-        # Reduce hyphens/dots so "node-js", "node js", "nodejs" all collapse.
-        reduced = alias.replace("-", " ").replace(".", " ")
-        norm_alias = _normalize(reduced)
-        if not norm_alias:
+    for alias, phrase in _NORMALIZED_ALIASES:
+        if not phrase or f" {phrase} " not in padded or alias in found:
             continue
-        # Special-handle "c++"/"c#".
-        if alias in {"c++", "c#"}:
-            if alias == "c++" and any(t in ("c++", "c + +") for t in tokens):
-                found.append(alias)
-                continue
-            if alias == "c#" and "c#" in tokens:
-                found.append(alias)
-                continue
-        # Skip a single-word alias that is covered by a longer alias already
-        # matched (e.g. "node" after "node.js").
-        if _is_redundant(alias, norm_alias, found):
-            continue
-        if token_contains(norm_alias):
-            if alias not in found:
-                found.append(alias)
+        if alias in {"c++", "c#"} or not _is_redundant(alias, phrase, found):
+            found.append(alias)
     return found
 
 

@@ -327,7 +327,20 @@ def test_application_submission_notifies_job_owner():
     assert n.read is False
 
 
-def test_scheduling_interview_notifies_candidate():
+@pytest.fixture
+def schedule_session():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    engine = create_engine("sqlite://")
+    models.Base.metadata.create_all(engine,tables=[model.__table__ for model in
+        (models.User,models.Company,models.Job,models.Application,models.Notification,
+         models.Interview,models.InterviewCalendar,models.InterviewEvent)])
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
+
+
+def test_scheduling_interview_notifies_candidate(schedule_session):
     company = _company_row(1, 2)
     owner = _user_row(2, role=models.RoleEnum.company, name="Owner")
     candidate = _user_row(10)
@@ -339,7 +352,9 @@ def test_scheduling_interview_notifies_candidate():
         status=models.ApplicationStatusEnum.applied,
     )
     application.job = job  # what _company_can_access needs on the fake
-    db = _FakeDb([company, owner, candidate, job, application])
+    db = schedule_session
+    db.add_all([company, owner, candidate, job, application])
+    db.commit()
 
     interviews_mod.create_interview(
         schemas.InterviewCreate(
@@ -349,13 +364,13 @@ def test_scheduling_interview_notifies_candidate():
         db,
     )
 
-    (n,) = _notif_rows(db)
+    (n,) = db.query(models.Notification).all()
     assert n.user_id == 10
     assert n.type is models.NotificationType.interview
     assert n.title == "Interview Scheduled"
     assert "Backend Engineer" in n.message
 
-    (app,) = [r for r in db.rows if type(r) is models.Application]
+    (app,) = db.query(models.Application).all()
     assert app.status is models.ApplicationStatusEnum.shortlisted
 
 
@@ -367,7 +382,7 @@ def test_scheduling_interview_notifies_candidate():
     ],
 )
 def test_interview_status_change_notifies_candidate(
-    status, expected_title, expected_word
+    schedule_session, status, expected_title, expected_word
 ):
     admin = _user_row(99, role=models.RoleEnum.admin)
     candidate = _user_row(10)
@@ -384,11 +399,14 @@ def test_interview_status_change_notifies_candidate(
         user_id=10,
         status=models.ApplicationStatusEnum.shortlisted,
     )
-    db = _FakeDb([admin, candidate, interview, application])
+    db = schedule_session
+    db.add_all([_user_row(2,role=models.RoleEnum.company),_company_row(1,2),
+                _job_row(1,1),admin,candidate,interview,application])
+    db.commit()
 
     interviews_mod.update_interview(5, schemas.InterviewUpdate(status=status), admin, db)
 
-    (n,) = _notif_rows(db)
+    (n,) = db.query(models.Notification).all()
     assert n.user_id == 10
     assert n.type is models.NotificationType.interview
     assert n.title == expected_title

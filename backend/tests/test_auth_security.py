@@ -188,6 +188,9 @@ class _FakeDb:
         self.commits = 0
         self.refreshes = 0
 
+    def add(self, row):
+        self.audit = row
+
     def query(self, model):
         return _FakeQuery(self)
 

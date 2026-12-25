@@ -1,4 +1,71 @@
 import { api } from "./api";
+import type {
+  AssessmentSectionType,
+  AssessmentStatus,
+  AssessmentType,
+} from "./assessments";
+import type {
+  AssessmentQuestionType,
+  QuestionTestCase,
+} from "./questions";
+
+export const ASSESSMENT_PAPER_SNAPSHOT_VERSION = 1;
+
+export interface AssessmentPaperSnapshotQuestion {
+  id: number;
+  question_type: AssessmentQuestionType;
+  question_text: string;
+  question_order: number;
+  options: string[] | null;
+  correct_index: number | null;
+  marks: number | null;
+  explanation: string | null;
+  title: string | null;
+  category: string | null;
+  difficulty: string | null;
+  input_format: string | null;
+  output_format: string | null;
+  constraints: string | null;
+  sample_cases: QuestionTestCase[] | null;
+  hidden_cases: QuestionTestCase[] | null;
+  time_limit_seconds: number | null;
+  supported_languages: string[] | null;
+}
+
+export interface AssessmentPaperSnapshotSection {
+  id: number;
+  section_type: AssessmentSectionType;
+  title: string;
+  section_order: number;
+  marks: number | null;
+  settings: Record<string, unknown> | null;
+  questions: AssessmentPaperSnapshotQuestion[];
+}
+
+export interface AssessmentPaperSnapshotAssessment {
+  id: number;
+  title: string;
+  description: string | null;
+  instructions: string | null;
+  assessment_type: AssessmentType | null;
+  status: AssessmentStatus | null;
+  duration_minutes: number | null;
+  starts_at: string | null;
+  ends_at: string | null;
+}
+
+export interface AssessmentPaperSnapshot {
+  version: number;
+  assessment_id: number;
+  captured_at: string;
+  assessment: AssessmentPaperSnapshotAssessment;
+  sections: AssessmentPaperSnapshotSection[];
+}
+
+export interface AssessmentAssignmentPaper {
+  paper_snapshot: AssessmentPaperSnapshot | null;
+  paper_version: number;
+}
 
 export type AssessmentAssignmentStatus =
   | "assigned"

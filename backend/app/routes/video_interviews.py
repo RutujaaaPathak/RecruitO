@@ -1,8 +1,9 @@
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import UploadFile, APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.deps import get_db
+from app.services import voice_interview
 from app.auth import RoleChecker
 from app import models, schemas
 from app.services.video_interview import (
@@ -15,10 +16,8 @@ from app.services.mock_interview import (
     apply_report,
     build_qa_pairs,
     build_question_row,
-    category_for_index,
-    evaluate_answer,
-    generate_question,
-    generate_report,
+    round_questions,
+    round_report,
     max_questions,
     resolve_interview_context,
 )
@@ -149,7 +148,7 @@ def _report_out(
 
 def _detail(session: models.VideoInterview) -> schemas.VideoInterviewDetailOut:
     job_title, company_name = _job_label(session)
-    current = _current_question(session)
+    current = _current_question(session) if session.status == models.AssessmentStatusEnum.in_progress else None
     report = _report_out(session)
     return schemas.VideoInterviewDetailOut(
         id=session.id,
@@ -235,6 +234,7 @@ def start_video_interview(
     """
     application = _owned_application(db, current_user, payload.application_id)
 
+    db.refresh(application, with_for_update=True)
     existing = (
         db.query(models.VideoInterview)
         .filter(
@@ -256,7 +256,7 @@ def start_video_interview(
             ),
         )
 
-    ctx = resolve_interview_context(db, current_user, application)
+    ctx = resolve_interview_context(db, current_user, application, local_only=True)
     total = max_questions()
 
     session = models.VideoInterview(
@@ -270,19 +270,9 @@ def start_video_interview(
     db.add(session)
     db.flush()
 
-    first_category = category_for_index(0, payload.interview_type)
-    question_result = generate_question(
-        ctx, first_category, 0, total, interview_type=payload.interview_type
-    )
-    question = build_question_row(
-        None,
-        0,
-        first_category,
-        question_result,
-        _snapshot_sources(ctx),
-        video_interview_id=session.id,
-    )
-    db.add(question)
+    for index, (category, result) in enumerate(round_questions(ctx, payload.interview_type, total)):
+        db.add(build_question_row(None, index, category, result, _snapshot_sources(ctx),
+                                  video_interview_id=session.id))
     db.commit()
     db.refresh(session)
     return _detail(session)
@@ -316,6 +306,24 @@ def update_video_interview_device_state(
 
 
 # ---------------------------------------------------------------------------
+# Transcription is an editable preview. Only submitted text is persisted.
+@router.post("/{session_id}/questions/{question_id}/transcribe")
+def transcribe_video_answer(
+    session_id: int, question_id: int, audio: UploadFile, preview: bool = False,
+    current_user: models.User = Depends(candidate_only), db: Session = Depends(get_db),
+):
+    session = _owned_session(db, current_user, session_id)
+    _ensure_live(session)
+    question = _current_question(session)
+    return voice_interview.transcribe(current_user, session, question, question_id, audio, preview)
+
+
+def _finish(session, ctx):
+    end_session(session)
+    report = round_report(ctx, build_qa_pairs(_answered(session)), session.interview_type or "technical")
+    apply_report(session, report)
+
+
 # Answer the current technical question
 # ---------------------------------------------------------------------------
 
@@ -331,8 +339,9 @@ def answer_video_interview_question(
 ):
     """Answer the current question of the session (technical or HR flavour).
     Evaluates the answer with the shared AI mock-interview engine, persists it,
-    then generates the next (adaptive) question for the session."""
+    then returns the next question or the final report."""
     session = _owned_session(db, current_user, session_id)
+    db.refresh(session, with_for_update=True)
     _ensure_live(session)
 
     question = _current_question(session)
@@ -343,41 +352,32 @@ def answer_video_interview_question(
         )
 
     application = _owned_application(db, current_user, session.application_id)
-    ctx = resolve_interview_context(db, current_user, application)
+    ctx = resolve_interview_context(db, current_user, application, local_only=True)
 
-    evaluation = evaluate_answer(
-        ctx,
-        question.question_text,
-        question.category,
-        payload.answer_text,
-        interview_type=session.interview_type or "technical",
-    )
-    apply_evaluation(question, payload.answer_text, evaluation)
+    if payload.question_id is not None and payload.question_id != question.id:
+        raise HTTPException(409, "Question already answered. Reload to resume.")
+    answer = payload.answer_text.strip()
+    if not answer:
+        raise HTTPException(422, "Record your answer before submitting.")
+    kind = session.interview_type or "technical"
+    masked = voice_interview.verified_text(current_user, session, question, payload)
+    following = next((q for q in session.questions if q.question_index == question.question_index + 1), None)
+    apply_evaluation(question, answer, voice_interview.evaluate(ctx, question, answer, masked, kind, following))
 
-    total = max_questions()
-    next_question = None
-    if _answered_count(session) < total:
-        next_index = question.question_index + 1
-        category = category_for_index(next_index, session.interview_type or "technical")
-        question_result = generate_question(
-            ctx,
-            category,
-            next_index,
-            total,
-            previous_answer=payload.answer_text,
-            interview_type=session.interview_type or "technical",
-        )
-        row = build_question_row(
-            None,
-            next_index,
-            category,
-            question_result,
-            _snapshot_sources(ctx),
-            video_interview_id=session.id,
-        )
-        db.add(row)
+    # Older sessions stored only the next question. Fill their missing tail once.
+    if _current_question(session) is None and _answered_count(session) < max_questions():
+        plan = round_questions(ctx, kind, max_questions())
+        for index in range(question.question_index + 1, len(plan)):
+            category, result = plan[index]
+            db.add(build_question_row(None, index, category, result, _snapshot_sources(ctx),
+                                      video_interview_id=session.id))
         db.flush()
-        next_question = _question_out(row)
+        db.expire(session, ["questions"])
+
+    pending = _current_question(session)
+    next_question = _question_out(pending) if pending else None
+    if pending is None:
+        _finish(session, ctx)
 
     db.commit()
     db.refresh(session)
@@ -406,21 +406,15 @@ def end_video_interview(
     final report from the answered questions and stores it on the session."""
     session = _owned_session(db, current_user, session_id)
 
+    db.refresh(session, with_for_update=True)
     if session.status == models.AssessmentStatusEnum.completed:
         db.commit()
         db.refresh(session)
         return _detail(session)
 
-    end_session(session)
-
     application = _owned_application(db, current_user, session.application_id)
-    ctx = resolve_interview_context(db, current_user, application)
-    report = generate_report(
-        ctx,
-        build_qa_pairs(_answered(session)),
-        interview_type=session.interview_type or "technical",
-    )
-    apply_report(session, report)
+    ctx = resolve_interview_context(db, current_user, application, local_only=True)
+    _finish(session, ctx)
 
     db.commit()
     db.refresh(session)

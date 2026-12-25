@@ -1,5 +1,8 @@
 # pyrefly: ignore [missing-import]
 from datetime import datetime
+from functools import lru_cache
+from threading import BoundedSemaphore, Lock
+from app.assessment_capacity import SPEECH_WORKERS
 
 from app import models
 
@@ -45,3 +48,40 @@ def session_duration_seconds(
     endpoint = session.ended_at or now or datetime.utcnow()
     delta = endpoint - session.started_at
     return max(0, int(delta.total_seconds()))
+
+_speech_lock = Lock()
+_speech_slots = BoundedSemaphore(SPEECH_WORKERS)
+MAX_AUDIO_BYTES = 16_000 * 4 * 181
+
+
+@lru_cache(maxsize=1)
+def _speech_model():
+    from faster_whisper import WhisperModel
+
+    # Download the public model once on first use. Audio stays on this host.
+    return WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=2, num_workers=SPEECH_WORKERS)
+
+
+def transcribe_audio(data: bytes) -> str:
+    """Accept bounded mono 16 kHz float PCM, never the camera recording."""
+    import numpy as np
+
+    if not 16000 <= len(data) <= MAX_AUDIO_BYTES or len(data) % 4:
+        raise ValueError("Record a spoken answer between one second and three minutes.")
+    samples = np.frombuffer(data, dtype="<f4")
+    if not np.isfinite(samples).all() or np.abs(samples).max() > 1.01:
+        raise ValueError("Invalid audio. Record your answer again.")
+    if np.abs(samples).max() < 0.002:
+        raise ValueError("No sound detected. Check your microphone and try again.")
+    with _speech_slots:
+        # Initialize once on cold start, then let the model workers run concurrently.
+        with _speech_lock:
+            model = _speech_model()
+        segments, _ = model.transcribe(
+            samples.copy(), language="en", beam_size=3, vad_filter=True,
+            condition_on_previous_text=False, vad_parameters={"min_silence_duration_ms": 600},
+        )
+        text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()
+    if not text:
+        raise ValueError("No clear speech detected. Try speaking closer to the microphone.")
+    return text

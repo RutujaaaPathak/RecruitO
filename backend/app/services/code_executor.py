@@ -16,13 +16,16 @@ The host environment, secrets, and filesystem are never exposed: the only
 mounts are a read-only ``/workspace`` holding the candidate source and a
 writable ``/scratch`` holding the test input, the program's output files and
 compile artifacts, plus the explicitly crafted ``-e`` variables (none by
-default).  Every container is removed after the run (``docker rm -f``) and a
+default).  Every container is removed after the run (``--rm`` with forced cleanup on failure) and a
 strict timeout kills long-running containers.
 
 This module is NOT used by the chatbot, mock interview, or MCQ modules.
 """
 
 import os
+import hashlib
+import re
+from collections import OrderedDict
 import shutil
 import subprocess
 import tempfile
@@ -148,6 +151,7 @@ _build_lock = threading.Lock()
 _env_checked = False
 _env_ready = False
 _env_error = ""
+_image_id = None
 
 
 def _run_cli(
@@ -184,7 +188,9 @@ def _check_docker() -> None:
 
 
 def _ensure_image() -> None:
-    rc, _, _ = _run_cli(["docker", "image", "inspect", DOCKER_IMAGE])
+    global _image_id
+    rc, digest, _ = _run_cli(["docker", "image", "inspect", "--format", "{{.Id}}", DOCKER_IMAGE])
+    _image_id = digest if not rc and re.fullmatch(r"sha256:[a-f0-9]{64}", digest) else None
     if rc == 0:
         return
     if not AUTO_BUILD_IMAGE:
@@ -206,18 +212,18 @@ def _ensure_image() -> None:
         )
 
 
-def _ensure_environment() -> None:
+def _ensure_environment(*, refresh: bool = False) -> None:
     """Verify the docker CLI/daemon and runner image are ready (once)."""
     global _env_checked, _env_ready, _env_error
     with _env_lock:
-        if _env_checked:
+        if _env_checked and not refresh:
             if _env_ready:
                 return
             raise SandboxUnavailableError(_env_error or "sandbox unavailable")
 
     with _build_lock:
         with _env_lock:
-            if _env_checked:
+            if _env_checked and not refresh:
                 if _env_ready:
                     return
                 raise SandboxUnavailableError(_env_error or "sandbox unavailable")
@@ -226,13 +232,18 @@ def _ensure_environment() -> None:
             _ensure_image()
         except SandboxUnavailableError as exc:
             with _env_lock:
-                _env_checked = True
+                _env_checked = False  # Retry after Docker starts.
                 _env_ready = False
                 _env_error = str(exc)
             raise
         with _env_lock:
             _env_checked = True
             _env_ready = True
+
+
+def prepare_code_runner() -> None:
+    """Confirm the daemon and image are ready before starting a timed paper."""
+    _ensure_environment(refresh=True)
 
 
 def _set_dir_permissions(path: str, mode: int) -> None:
@@ -275,7 +286,7 @@ def _docker_exec(
     """Run *command* inside one disposable, hardened container.
 
     Returns ``(stdout, stderr, returncode, time_ms, timed_out)``. The
-    container is always removed afterwards (``docker rm -f``), including on
+    container is auto-removed on exit, with forced cleanup on
     timeout and on setup failures.
     """
     _ensure_environment()
@@ -284,11 +295,17 @@ def _docker_exec(
     memory_limit_mb = max(32, int(memory_limit_mb))
     output_limit_bytes = CONTAINER_OUTPUT_LIMIT_MB * 1024 * 1024
 
+    # Avoid an extra CLI process per case. For short limits keep setup
+    # outside the execution deadline so Docker creation cannot use it up.
+    separate_create = timeout < 3
     create_args: List[str] = [
         "docker",
-        "create",
+        "create" if separate_create else "run",
         "--name",
         name,
+        "--rm",
+        "--pull", "never",
+        "--log-driver", "none",
         "--network",
         "none",
         "--read-only",
@@ -313,43 +330,59 @@ def _docker_exec(
     ]
     for key, value in (env or {}).items():
         create_args.extend(["-e", f"{key}={value}"])
-    create_args.extend([DOCKER_IMAGE, "sh", "-c", command])
+    create_args.append(_image_id or DOCKER_IMAGE)
+    # Keep startup outside the program deadline, with an outer CLI watchdog.
+    if not separate_create:
+        create_args.extend(["timeout", "--verbose", "--kill-after=0.25", str(float(timeout))])
+    create_args.extend(["sh", "-c", "exec " + command])
 
-    rc, _, err = _run_cli(create_args, timeout=_CREATE_TIMEOUT)
-    if rc != 0:
-        _run_cli(["docker", "rm", "-f", name], timeout=_CREATE_TIMEOUT)
-        return "", (err or "failed to create sandbox container"), -1, 0, False
+    launch = create_args
+    if separate_create:
+        rc, _, _ = _run_cli(create_args, timeout=_CREATE_TIMEOUT)
+        if rc != 0:
+            _run_cli(["docker", "rm", "-f", name], timeout=_CREATE_TIMEOUT)
+            return "", "Sandbox unavailable", -1, 0, False
+        launch = ["docker", "start", "-a", name]
 
     start = time.monotonic()
     attach_out = b""
     attach_err = b""
+    completed = False
     try:
         try:
             proc = subprocess.Popen(
-                ["docker", "start", "-a", name],
+                launch,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 creationflags=_CREATE_FLAGS,
             )
             try:
-                attach_out, attach_err = proc.communicate(timeout=timeout)
+                attach_out, attach_err = proc.communicate(timeout=timeout if separate_create else timeout + 10)
+                completed = proc.returncode == 0
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
                 _run_cli(["docker", "kill", name], timeout=_CREATE_TIMEOUT)
                 elapsed = int((time.monotonic() - start) * 1000)
+                if not separate_create:
+                    return "", "Sandbox watchdog expired", -1, elapsed, False
                 return "", "Time limit exceeded", -1, elapsed, True
         except OSError as exc:
             elapsed = int((time.monotonic() - start) * 1000)
-            return "", str(exc), -1, elapsed, False
+            return "", "Sandbox unavailable", -1, elapsed, False
     finally:
-        _run_cli(["docker", "rm", "-f", name], timeout=_CREATE_TIMEOUT)
+        if not completed:
+            _run_cli(["docker", "rm", "-f", name], timeout=_CREATE_TIMEOUT)
 
     elapsed = int((time.monotonic() - start) * 1000)
 
+    if not separate_create and proc.returncode in (124, 137) and b"timeout: sending signal" in attach_err:
+        return "", "Time limit exceeded", -1, elapsed, True
     stdout = _read_capped_file(os.path.join(scratch_dir, "stdout.txt"))
     stderr = _read_capped_file(os.path.join(scratch_dir, "stderr.txt"))
+    if proc.returncode and attach_err and not os.path.exists(os.path.join(scratch_dir, "stderr.txt")):
+        return "", "Sandbox unavailable", -1, elapsed, False
     if not stdout and attach_out:
         stdout = _truncate(attach_out.decode("utf-8", errors="replace"))
     if not stderr and attach_err:
@@ -388,6 +421,85 @@ def _jvm_heap_mb(memory_limit_mb: int) -> int:
     return max(64, min(128, memory_limit_mb // 2))
 
 
+# Cache only pristine compiler output, before the program is ever executed.
+# Process-local, at most 64 x 512 KiB. No case inputs, outputs or verdicts.
+_builds = OrderedDict()
+_builds_lock = threading.Lock()
+_BUILD_TTL = 300
+_MAX_ARTIFACT = 512 * 1024
+
+
+def _artifact(language, scratch):
+    root = Path(scratch)
+    if language == "java":
+        classes = root / "classes"
+        if classes.is_symlink() or getattr(classes, "is_junction", lambda: False)():
+            return None
+        files = list(classes.iterdir())
+        if not 1 <= len(files) <= 64 or not any(p.name == "Main.class" for p in files):
+            return None
+        if any(not re.fullmatch(r"[A-Za-z0-9_$]+\.class", p.name) for p in files):
+            return None
+    else:
+        files = [root / "solution"]
+    result = []
+    remaining = _MAX_ARTIFACT
+    for path in files:
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            return None
+        with path.open("rb") as f:
+            data = f.read(remaining + 1)
+        remaining -= len(data)
+        if not data or remaining < 0:
+            return None
+        result.append((path.name, data))
+    return tuple(result)
+
+
+def _build(language, code, workspace, scratch, memory, scope):
+    compiler = _compile_java if language == "java" else _compile_cpp
+    # Compilers have a separate bounded setup budget, independent of the
+    # problem's runtime limit. A stalled toolchain is not a syntax verdict.
+    if scope is None or not _image_id:
+        return compiler(workspace, scratch, memory, 15)
+    key = (scope, language, _image_id, memory, hashlib.sha256(code.encode()).digest())
+    with _builds_lock:
+        now = time.monotonic()
+        while _builds and next(iter(_builds.values()))[0] <= now:
+            _builds.popitem(last=False)
+        hit = _builds.get(key)
+    if hit:
+        dest = Path(scratch)
+        if language == "java":
+            dest = dest / "classes"
+            dest.mkdir()
+            _set_dir_permissions(str(dest), 0o755)
+        for filename, contents in hit[1]:
+            path = dest / filename
+            path.write_bytes(contents)
+            path.chmod(0o755 if language == "cpp" else 0o644)
+        return True, "", 0
+    verdict = compiler(workspace, scratch, memory, 15)
+    if verdict[0]:
+        try:
+            artifact = _artifact(language, scratch)
+        except OSError:
+            artifact = None
+        if artifact:
+            with _builds_lock:
+                _builds.pop(key, None)
+                _builds[key] = (time.monotonic()+_BUILD_TTL, artifact)
+                while len(_builds) > 64:
+                    _builds.popitem(last=False)
+    return verdict
+
+
+def _compile_result(rc, stderr, elapsed, timed_out):
+    if timed_out or rc in (-1, 125, 126, 127, 137) or (rc and not stderr.strip()):
+        raise SandboxUnavailableError("Compiler timeout or infrastructure failure")
+    return rc == 0, _truncate(stderr), elapsed
+
+
 def _compile_cpp(
     workspace_dir: str,
     scratch_dir: str,
@@ -400,10 +512,10 @@ def _compile_cpp(
         "> /scratch/stdout.txt 2> /scratch/stderr.txt"
     )
     _clear_output_files(scratch_dir)
-    stdout, stderr, rc, time_ms, _ = _docker_exec(
+    stdout, stderr, rc, time_ms, timed_out = _docker_exec(
         command, workspace_dir, scratch_dir, memory_limit_mb, timeout
     )
-    return rc == 0, _truncate(stderr), time_ms
+    return _compile_result(rc, stderr, time_ms, timed_out)
 
 
 def _compile_java(
@@ -415,14 +527,14 @@ def _compile_java(
     """Compile Java in a container.  Returns ``(success, stderr, time_ms)``."""
     heap = _jvm_heap_mb(memory_limit_mb)
     command = (
-        f"javac -J-Xmx{heap}m -d /scratch/classes /workspace/Main.java "
+        f"javac -J-Xmx{heap}m -J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC -d /scratch/classes /workspace/Main.java "
         "> /scratch/stdout.txt 2> /scratch/stderr.txt"
     )
     _clear_output_files(scratch_dir)
-    stdout, stderr, rc, time_ms, _ = _docker_exec(
+    stdout, stderr, rc, time_ms, timed_out = _docker_exec(
         command, workspace_dir, scratch_dir, memory_limit_mb, timeout
     )
-    return rc == 0, _truncate(stderr), time_ms
+    return _compile_result(rc, stderr, time_ms, timed_out)
 
 
 def _run_python(
@@ -457,6 +569,9 @@ def _run_python(
                 )
             )
             continue
+        if rc == -1:
+            result.error = "Sandbox unavailable"
+            return
         if rc != 0:
             result.test_results.append(
                 TestCaseResult(
@@ -516,6 +631,9 @@ def _run_compiled(
                 )
             )
             continue
+        if rc == -1:
+            result.error = "Sandbox unavailable"
+            return
         if rc != 0:
             result.test_results.append(
                 TestCaseResult(
@@ -590,6 +708,7 @@ def execute_code(
     test_cases: List[Dict[str, Any]],
     time_limit: float = DEFAULT_TIME_LIMIT_SECONDS,
     memory_limit_mb: int = DEFAULT_MEMORY_LIMIT_MB,
+    *, build_scope: tuple[int, int, int] | None = None,
 ) -> ExecutionResult:
     """Execute candidate *code* in *language* against *test_cases* inside an
     isolated Docker sandbox.
@@ -630,9 +749,12 @@ def execute_code(
         # ------------------------------------------------------------------
         elif language == "java":
             _write_source(workspace_dir, "Main.java", code)
-            compile_ok, compile_err, _ = _compile_java(
-                workspace_dir, scratch_dir, memory_limit_mb, time_limit
-            )
+            try:
+                compile_ok, compile_err, _ = _build(
+                    language, code, workspace_dir, scratch_dir, memory_limit_mb, build_scope
+                )
+            except (SandboxUnavailableError, OSError) as exc:
+                return _sandbox_failure_result(test_cases, "Compiler unavailable")
             if not compile_ok:
                 result.compile_error = True
                 result.compile_stderr = compile_err
@@ -649,7 +771,7 @@ def execute_code(
 
             heap = _jvm_heap_mb(memory_limit_mb)
             command = (
-                f"java -Xmx{heap}m -cp /scratch/classes Main "
+                f"java -Xmx{heap}m -XX:+UseSerialGC -cp /scratch/classes Main "
                 "< /scratch/input.txt > /scratch/stdout.txt 2> /scratch/stderr.txt"
             )
             _run_compiled(
@@ -667,9 +789,12 @@ def execute_code(
         # ------------------------------------------------------------------
         elif language == "cpp":
             _write_source(workspace_dir, "solution.cpp", code)
-            compile_ok, compile_err, _ = _compile_cpp(
-                workspace_dir, scratch_dir, memory_limit_mb, time_limit
-            )
+            try:
+                compile_ok, compile_err, _ = _build(
+                    language, code, workspace_dir, scratch_dir, memory_limit_mb, build_scope
+                )
+            except (SandboxUnavailableError, OSError) as exc:
+                return _sandbox_failure_result(test_cases, "Compiler unavailable")
             if not compile_ok:
                 result.compile_error = True
                 result.compile_stderr = compile_err
@@ -695,6 +820,8 @@ def execute_code(
                 result,
             )
 
+    if result.error:
+        return _sandbox_failure_result(test_cases, result.error)
     if result.test_results:
         result.total_time_ms = sum(r.time_ms for r in result.test_results)
     return result

@@ -1,4 +1,5 @@
 import { useParams, useNavigate } from "react-router-dom";
+import RelevanceReview from "./RelevanceReview";
 import CompanyLayout from "./CompanyLayout";
 import { useJobs } from "./JobsContext";
 import { ArrowLeft, Pencil, Trash2 } from "lucide-react";
@@ -95,7 +96,7 @@ export default function JobDetail(): JSX.Element {
         )}
 
         {/* Header */}
-        <div className="flex justify-between items-start">
+        <div className="flex flex-wrap gap-4 justify-between items-start">
 
           <div>
             {isEditing ? (
@@ -129,7 +130,7 @@ export default function JobDetail(): JSX.Element {
             </span>
           </div>
 
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
 
             <button
               onClick={() => {
@@ -263,6 +264,8 @@ export default function JobDetail(): JSX.Element {
           </div>
         </div>
       </div>
+
+      <RelevanceReview key={jobId} jobId={jobId} />
 
       {/* Delete Modal */}
       {showDeleteModal && (

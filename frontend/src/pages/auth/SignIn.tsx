@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuthStore } from "../../store/AuthStore";
 import { api } from "../../lib/api";
 
@@ -8,7 +8,18 @@ const SignIn = () => {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
 
+  const [second,setSecond] = useState(false);
+  const [code,setCode] = useState("");
+  const [busy,setBusy] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
+  const [closed] = useState(() => {
+    try { return sessionStorage.getItem("recruito.accountClosed")==="1"; }
+    catch { return false; }
+  });
+  useEffect(() => {
+    try { sessionStorage.removeItem("recruito.accountClosed"); } catch { /* storage unavailable */ }
+  }, []);
   const login = useAuthStore((state) => state.login);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -19,14 +30,22 @@ const SignIn = () => {
       return;
     }
 
+    if (busy) return;
+    setBusy(true);
     setError("");
 
     try {
       const data = await api.post<{
+        requires_2fa?: boolean;
         access_token: string;
         role: string;
         name: string;
-      }>("/login", { email, password });
+      }>("/login", { email, password, code:second?code:undefined });
+      if (data.requires_2fa) {
+        setSecond(true);
+        return;
+      }
+      if (!data.access_token) throw new Error("Sign in again.");
 
       login(data.access_token, data.role as "admin" | "company" | "user", data.name, email);
 
@@ -43,7 +62,7 @@ const SignIn = () => {
           ? e.message
           : "Failed to connect to the login server. Please make sure the backend is running."
       );
-    }
+    } finally {setBusy(false);}
   };
 
   return (
@@ -64,6 +83,11 @@ const SignIn = () => {
           Sign In to your RecruitO account
         </p>
 
+        {(closed || location.state?.accountDeleted) && (
+          <p role="status" className="mt-4 rounded-lg bg-emerald-500/15 p-3 text-emerald-700 dark:text-emerald-200">
+            Account deleted. All sessions have been revoked.
+          </p>
+        )}
         {/* Form */}
         <form onSubmit={handleSubmit} className="mt-8 space-y-5">
           {/* Email */}
@@ -74,6 +98,7 @@ const SignIn = () => {
             <input
               type="email"
               placeholder="you@example.com"
+              readOnly={second || busy}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full px-4 py-3 rounded-xl
@@ -92,6 +117,7 @@ const SignIn = () => {
             <input
               type="password"
               placeholder="••••••••"
+              readOnly={second || busy}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-4 py-3 rounded-xl
@@ -102,6 +128,15 @@ const SignIn = () => {
             />
           </div>
 
+          {second && <div className="space-y-3 text-gray-900 dark:text-white">
+            <label>Authenticator or recovery code
+              <input autoFocus required autoComplete="one-time-code" value={code} maxLength={32}
+                onChange={e=>setCode(e.target.value)} className="mt-2 block w-full border border-slate-400 rounded-xl bg-transparent px-4 py-3"/>
+            </label>
+            <button type="button" disabled={busy} className="text-violet-500" onClick={()=>{
+              setSecond(false);setPassword("");setCode("");setError("");
+            }}>Use another account</button>
+          </div>}
           {/* Forgot password */}
           <div className="flex justify-end">
             <button
@@ -121,12 +156,13 @@ const SignIn = () => {
 
           {/* Login button */}
           <button
+            disabled={busy}
             type="submit"
             className="w-full py-3 rounded-xl font-semibold text-white
             bg-gradient-to-r from-purple-600 to-blue-600
             hover:opacity-90 transition"
           >
-            Sign In
+            {busy?"Checking...":second?"Verify and sign in":"Sign In"}
           </button>
         </form>
 

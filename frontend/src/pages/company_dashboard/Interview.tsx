@@ -3,7 +3,12 @@ import { api } from "../../lib/api";
 import CompanyLayout from "./CompanyLayout";
 import InterviewDetails from "./InterviewDetails";
 
+import { Availability, Planner, ScheduleActions } from "../../components/InterviewSchedule";
 interface ApiInterview {
+  version: number;
+  round_number: number;
+  response: string;
+  interview_preferences?: {duration:number; panel?:number[]; buffer?:number; warnings:number; max_warnings:number; auto_terminate:boolean; min_score:number; mode:string};
   id: number;
   application_id: number;
   job_id: number;
@@ -27,12 +32,18 @@ export default function Interviews() {
   const [selected, setSelected] = useState<ApiInterview | null>(null);
 
   const loadInterviews = () => {
+    setLoading(true);
+    setError(null);
     api
       .get<ApiInterview[]>("/interviews")
-      .then(setInterviews)
-      .catch((e) =>
-        setError(e instanceof Error ? e.message : "Failed to load interviews")
-      )
+      .then((data) => {
+        setInterviews(Array.isArray(data) ? data : []);
+        setError(null);
+      })
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Failed to load interviews");
+        setInterviews([]);
+      })
       .finally(() => setLoading(false));
   };
 
@@ -70,22 +81,32 @@ export default function Interviews() {
           Interview Management
         </h1>
 
+        <div className="text-gray-900 dark:text-gray-100"><Availability company/></div>
         {loading && (
           <p className="text-gray-500 dark:text-gray-400">Loading interviews...</p>
         )}
 
-        {error && (
-          <p className="text-sm text-red-600 dark:text-red-400 mb-4">{error}</p>
+        {!loading && error && (
+          <div className="mb-4">
+            <p className="text-sm text-red-600 dark:text-red-400 mb-2">{error}</p>
+            <button
+              onClick={loadInterviews}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm transition"
+            >
+              Retry
+            </button>
+          </div>
         )}
 
-        {!loading && interviews.length === 0 && (
+        {!loading && !error && interviews.length === 0 && (
           <p className="text-gray-500 dark:text-gray-400">
             No interviews scheduled yet. Schedule one from the Applicants page.
           </p>
         )}
 
-        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
-          {interviews.map((interview) => (
+        {!loading && !error && interviews.length > 0 && (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
+            {interviews.map((interview) => (
             <div
               key={interview.id}
               className="
@@ -132,6 +153,10 @@ export default function Interviews() {
                 )}
               </div>
 
+              <div className="text-gray-900 dark:text-gray-100">
+                <ScheduleActions meeting={interview} refresh={loadInterviews}/>
+                {interview.status==="scheduled" && <Planner application={interview.application_id} meeting={interview} done={loadInterviews}/>}
+              </div>
               <button
                 onClick={() => setSelected(interview)}
                 className="
@@ -144,8 +169,9 @@ export default function Interviews() {
                 View Details
               </button>
             </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
         {selected && (
           <InterviewDetails

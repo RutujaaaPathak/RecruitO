@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import {
   ArrowRight,
   BrainCircuit,
+  ClipboardList,
   Code2,
   Cpu,
   Users,
@@ -33,6 +34,17 @@ const options: PracticeOption[] = [
     glow: "group-hover:shadow-[0_20px_60px_rgba(139,92,246,0.25)] group-hover:ring-violet-500/30",
   },
   {
+    key: "technical-mcq",
+    title: "Technical MCQ",
+    description:
+      "Timed multiple-choice practice across Python, Java, DBMS, OS, networks, DSA and web fundamentals.",
+    route: "/dashboard/technical-mcq-test",
+    icon: ClipboardList,
+    gradient: "from-indigo-600/20 to-violet-500/10",
+    iconColor: "text-indigo-400",
+    glow: "group-hover:shadow-[0_20px_60px_rgba(99,102,241,0.25)] group-hover:ring-indigo-400/30",
+  },
+  {
     key: "dsa",
     title: "DSA / Coding",
     description:
@@ -45,7 +57,7 @@ const options: PracticeOption[] = [
   },
   {
     key: "technical",
-    title: "Technical Round",
+    title: "Technical Interview",
     description:
       "AI-generated technical mock interview questions, tailored to your target role.",
     route: "/dashboard/mock-interview",
@@ -59,17 +71,27 @@ const options: PracticeOption[] = [
     title: "HR Interview",
     description:
       "Practice behavioral and HR-style questions to build confidence for the people round.",
-    route: "/dashboard/video-interview?type=hr",
+    route: "/dashboard/mock-interview?type=hr",
     icon: Users,
     gradient: "from-amber-600/20 to-orange-500/10",
     iconColor: "text-amber-400",
     glow: "group-hover:shadow-[0_20px_60px_rgba(245,158,11,0.25)] group-hover:ring-amber-400/30",
   },
   {
+    key: "hr-video",
+    title: "HR Video Interview",
+    description: "Practice speaking about your goals, teamwork and conflict resolution. Review transcripts and get feedback.",
+    route: "/dashboard/video-interview?type=hr",
+    icon: Video,
+    gradient: "from-orange-600/20 to-amber-500/10",
+    iconColor: "text-amber-300",
+    glow: "group-hover:shadow-[0_20px_60px_rgba(245,158,11,0.25)] group-hover:ring-amber-400/30",
+  },
+  {
     key: "video",
     title: "Technical Video Interview",
     description:
-      "Record camera-based technical interviews and receive an AI evaluation of your answers.",
+      "Record technical answers, review transcripts and receive scored feedback.",
     route: "/dashboard/video-interview",
     icon: Video,
     gradient: "from-rose-600/20 to-pink-500/10",

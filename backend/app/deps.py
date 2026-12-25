@@ -7,6 +7,7 @@ from app import models
 
 def get_db():
     db = SessionLocal()
+    db.info['request_owned'] = True
     try:
         yield db
     finally:
@@ -46,3 +47,8 @@ def get_company_for_user(db: Session, user: models.User) -> models.Company:
             detail="Company profile not found. Create it first.",
         )
     return company
+
+
+def get_ai_provider():
+    """Dependency hook for AI generation provider (allows test injection via dependency_overrides)."""
+    return None

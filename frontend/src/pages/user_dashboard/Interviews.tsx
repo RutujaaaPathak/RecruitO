@@ -1,12 +1,17 @@
 import { useState, useEffect, useMemo } from "react";
 import { api } from "../../lib/api";
 
+import { Availability, ScheduleActions } from "../../components/InterviewSchedule";
 interface ApiInterview {
+  version: number;
+  round_number: number;
+  response: string;
   id: number;
   application_id: number;
   job_id: number;
   user_id: number;
   scheduled_at: string | null;
+  interview_preferences?: {duration:number};
   status: string;
   notes: string | null;
   score: number | null;
@@ -23,7 +28,8 @@ export default function Interviews() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const refresh = () => {
+    setError(null);
     api
       .get<ApiInterview[]>("/interviews")
       .then(setInterviews)
@@ -31,7 +37,8 @@ export default function Interviews() {
         setError(e instanceof Error ? e.message : "Failed to load interviews")
       )
       .finally(() => setLoading(false));
-  }, []);
+  };
+  useEffect(refresh, []);
 
   const upcoming = useMemo(
     () => interviews.filter((i) => i.status === "scheduled"),
@@ -90,6 +97,7 @@ export default function Interviews() {
         </div>
       )}
 
+      <Availability/>
       {/* UPCOMING INTERVIEWS */}
       <div className="p-8 rounded-3xl bg-gradient-to-r from-green-900/40 to-emerald-800/30 border border-white/10 shadow-2xl">
         <h2 className="text-xl font-semibold mb-6">Upcoming</h2>
@@ -113,8 +121,9 @@ export default function Interviews() {
                     {interview.company_name || "Company"}
                   </p>
                   <p className="text-sm text-white/40 mt-1">
-                    {formatDate(interview.scheduled_at)}
+                    {formatDate(interview.scheduled_at)}{interview.interview_preferences && " ("+interview.interview_preferences.duration+" min)"}
                   </p>
+                  <ScheduleActions candidate meeting={interview} refresh={refresh}/>
                   {interview.notes && (
                     <p className="text-xs text-white/30 mt-1">
                       Note: {interview.notes}
@@ -151,8 +160,9 @@ export default function Interviews() {
                     {interview.company_name || "Company"}
                   </p>
                   <p className="text-xs text-white/40 mt-1">
-                    {formatDate(interview.scheduled_at)}
+                    {formatDate(interview.scheduled_at)}{interview.interview_preferences && " ("+interview.interview_preferences.duration+" min)"}
                   </p>
+                  <ScheduleActions candidate meeting={interview} refresh={refresh}/>
                 </div>
                 <span className={`font-medium capitalize ${statusColor(interview.status)}`}>
                   {interview.status}

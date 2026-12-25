@@ -1,5 +1,6 @@
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, HTTPException, status
+from app.routes import account_settings as settings
+from fastapi import BackgroundTasks, APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.deps import get_db
@@ -18,11 +19,12 @@ company_scoped = RoleChecker(["company", "admin"])
 any_auth = RoleChecker(["user", "company", "admin"])
 
 
-def _enrich(application: models.Application) -> schemas.ApplicationOut:
+def _enrich(application: models.Application, internal=False) -> schemas.ApplicationOut:
     job = application.job
     applicant = application.user
     return schemas.ApplicationOut(
         id=application.id,
+        hiring_stage=getattr(application, "hiring_stage", None) if internal else None,
         job_id=application.job_id,
         user_id=application.user_id,
         status=application.status,
@@ -31,9 +33,9 @@ def _enrich(application: models.Application) -> schemas.ApplicationOut:
         job_title=job.title if job else None,
         company_name=job.company.name if job and job.company else None,
         applicant_name=applicant.name if applicant else None,
-        applicant_email=applicant.email if applicant else None,
-        applicant_phone=applicant.phone if applicant else None,
-        applicant_skills=applicant.skills if applicant else None,
+        applicant_email=applicant.email if applicant and settings.visible(applicant) else None,
+        applicant_phone=applicant.phone if applicant and settings.visible(applicant) else None,
+        applicant_skills=applicant.skills if applicant and settings.visible(applicant) else None,
     )
 
 
@@ -57,6 +59,7 @@ def create_application(
     payload: schemas.ApplicationCreate,
     current_user: models.User = Depends(RoleChecker(["user"])),
     db: Session = Depends(get_db),
+    tasks: BackgroundTasks = None,
 ):
     """Candidate applies to a job."""
     job = db.query(models.Job).filter(models.Job.id == payload.job_id).first()
@@ -118,6 +121,9 @@ def create_application(
             link="/company/applicants",
         )
 
+    if tasks and company:
+        settings.mail(tasks, company.user, "email_new_applicants", "New RecruitO application",
+                      "A candidate has applied. Sign in to review your applicants.")
     db.commit()
     db.refresh(application)
     return _enrich(application)
@@ -148,7 +154,7 @@ def list_applications(
         query = db.query(models.Application)
 
     applications = query.order_by(models.Application.created_at.desc()).all()
-    return [_enrich(a) for a in applications]
+    return [_enrich(a, current_user.role == models.RoleEnum.company) for a in applications]
 
 
 @router.get("/{application_id}", response_model=schemas.ApplicationOut)
@@ -169,7 +175,7 @@ def get_application(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this application",
         )
-    return _enrich(app_)
+    return _enrich(app_, current_user.role == models.RoleEnum.company)
 
 
 @router.get("/{application_id}/skill-gap", response_model=schemas.SkillGapReport)
@@ -192,6 +198,8 @@ def get_application_skill_gap(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -251,6 +259,8 @@ def get_application_semantic_match(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -307,6 +317,8 @@ def get_application_retrieved_chunks(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -375,6 +387,8 @@ def get_career_recommendations(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -440,6 +454,7 @@ def update_application(
     payload: schemas.ApplicationUpdate,
     current_user: models.User = Depends(any_auth),
     db: Session = Depends(get_db),
+    tasks: BackgroundTasks = None,
 ):
     app_ = (
         db.query(models.Application)
@@ -464,7 +479,10 @@ def update_application(
             detail="Candidates may only withdraw their own application",
         )
 
+    if tasks and app_.status != payload.status and current_user.role != models.RoleEnum.user:
+        settings.mail(tasks, app_.user, "email_notifications", "RecruitO application update",
+                      "An application status changed. Sign in to review the update.")
     app_.status = payload.status
     db.commit()
     db.refresh(app_)
-    return _enrich(app_)
+    return _enrich(app_, current_user.role == models.RoleEnum.company)

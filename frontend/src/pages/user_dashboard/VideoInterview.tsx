@@ -1,3 +1,5 @@
+import { Link, useSearchParams } from "react-router-dom";
+import VideoAnswerRecorder, { type Transcript } from "./VideoAnswerRecorder";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -30,7 +32,6 @@ import {
   Video,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { api } from "../../lib/api";
 
 // ---------------------------------------------------------------------------
@@ -65,6 +66,7 @@ interface VideoInterviewQuestionOut {
 }
 
 interface EvaluationOut {
+  expected_answer?: string | null;
   score: number;
   correctness: string;
   strengths: string[];
@@ -209,6 +211,15 @@ function typeLabel(interviewType: InterviewType): string {
 type View = "loading" | "home" | "room" | "report";
 
 export default function VideoInterview() {
+  const [params] = useSearchParams();
+  const round = params.get("type") === "hr" ? "hr" : "technical";
+  return <VideoRound key={round} round={round} />;
+}
+
+function VideoRound({ round }: { round: InterviewType }) {
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const mounted = useRef(true);
+  const questionRef = useRef<HTMLHeadingElement>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -221,11 +232,6 @@ export default function VideoInterview() {
   const [active, setActive] = useState<VideoInterviewDetailOut | null>(null);
   const [reportDetail, setReportDetail] =
     useState<VideoInterviewDetailOut | null>(null);
-  // Chosen interview flavour per application, defaulting to technical.
-  const [startTypes, setStartTypes] = useState<Record<number, InterviewType>>(
-    {}
-  );
-
   const [initError, setInitError] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [startingId, setStartingId] = useState<number | null>(null);
@@ -233,14 +239,18 @@ export default function VideoInterview() {
   const [reportLoadingId, setReportLoadingId] = useState<number | null>(null);
   const [ending, setEnding] = useState(false);
 
-  const [answer, setAnswer] = useState("");
+  const [answer, setAnswer] = useState<Transcript | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [evaluation, setEvaluation] = useState<EvaluationOut | null>(null);
 
   const [now, setNow] = useState<number>(Date.now());
 
   useEffect(() => {
-    return () => stopTracks(streamRef.current);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopTracks(streamRef.current);
+    };
   }, []);
 
   // -------------------------------------------------------------------------
@@ -248,13 +258,16 @@ export default function VideoInterview() {
   // -------------------------------------------------------------------------
 
   const requestStream = useCallback(async (): Promise<MediaStream> => {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Use HTTPS or localhost for camera access.");
     return navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user" },
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } },
       audio: true,
     });
   }, []);
 
   const attachStream = useCallback(async (s: MediaStream): Promise<void> => {
+    if (!mounted.current) { stopTracks(s); return; }
+    if (streamRef.current !== s) stopTracks(streamRef.current);
     streamRef.current = s;
     setStream(s);
     if (videoRef.current) {
@@ -301,7 +314,7 @@ export default function VideoInterview() {
       setActive(session);
       setCameraOn(session.camera_enabled);
       setMicOn(session.microphone_enabled);
-      setAnswer("");
+      setAnswer(null);
       setEvaluation(null);
       setErr(null);
       setNow(Date.now());
@@ -317,9 +330,7 @@ export default function VideoInterview() {
     [requestStream, attachStream, applyState]
   );
 
-  // Initial load: applications + sessions. If a video interview is already in
-  // progress, resume the room (fetching the fresh session detail with its
-  // current question) so a page refresh picks it back up.
+  // Resume explicitly so revisiting the page does not activate the camera.
   useEffect(() => {
     let cancelled = false;
 
@@ -334,17 +345,6 @@ export default function VideoInterview() {
         setApps(appsData);
         setSessions(sessionsData);
 
-        const inProgress = sessionsData.find(
-          (s) => s.status === "in_progress"
-        );
-        if (inProgress) {
-          const data = await api.get<VideoInterviewDetailOut>(
-            `/video-interviews/${inProgress.id}`
-          );
-          if (cancelled) return;
-          await enterRoom(data);
-          return;
-        }
         setView("home");
       } catch (e) {
         if (!cancelled) {
@@ -374,7 +374,13 @@ export default function VideoInterview() {
     try {
       // Grab the device streams first (the click is a user gesture, so the
       // permission prompt is allowed) and report the live state on creation.
-      acquired = await requestStream().catch(() => null);
+      try {
+        acquired = await requestStream();
+        if (!mounted.current) { stopTracks(acquired); return; }
+        streamRef.current = acquired;
+      } catch (error) {
+        setErr(mediaErr(error));
+      }
       // A brand-new session always starts with the camera and microphone on,
       // regardless of whatever the previous room's toggles were left at.
       const created = await api.post<VideoInterviewDetailOut>(
@@ -386,10 +392,11 @@ export default function VideoInterview() {
           microphone_enabled: true,
         }
       );
+      if (!mounted.current) { stopTracks(acquired); return; }
       setActive(created);
       setCameraOn(true);
       setMicOn(true);
-      setAnswer("");
+      setAnswer(null);
       setEvaluation(null);
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
       if (acquired) {
@@ -399,7 +406,7 @@ export default function VideoInterview() {
       setNow(Date.now());
       setView("room");
     } catch (e) {
-      if (acquired) detachStream();
+      if (acquired) { stopTracks(acquired); detachStream(); }
       const message = errMessage(e, "Failed to start the video interview");
       // The backend refuses to start a second session of the same flavour for
       // the same application (409). If one is already live, resume it instead.
@@ -462,25 +469,34 @@ export default function VideoInterview() {
   const backToHome = (): void => {
     setReportDetail(null);
     setActive(null);
-    setAnswer("");
+    setAnswer(null);
     setEvaluation(null);
     setView("home");
   };
 
   const submitAnswer = async (): Promise<void> => {
     const current = active?.current_question;
-    const text = answer.trim();
+    const text = answer?.text.trim() ?? "";
     if (!active || !current || submitting || text.length === 0) return;
     setSubmitting(true);
     setErr(null);
     try {
       const res = await api.post<VideoInterviewAnswerResponse>(
         `/video-interviews/${active.id}/answer`,
-        { answer_text: text }
+        { answer_text: text, question_id: current.id, proof: answer?.proof }
       );
       setEvaluation(res.evaluation);
-      setAnswer("");
-      setActive(res.session);
+      setAnswer(null);
+      if (res.session.status === "completed") {
+        detachStream();
+        setActive(null);
+        setReportDetail(res.session);
+        setView("report");
+        window.scrollTo(0, 0);
+      } else {
+        setActive(res.session);
+        requestAnimationFrame(() => questionRef.current?.scrollIntoView({ block: "center" }));
+      }
       setSessions((prev) =>
         prev.map((s) => (s.id === res.session.id ? res.session : s))
       );
@@ -492,7 +508,8 @@ export default function VideoInterview() {
   };
 
   const endInterview = async (): Promise<void> => {
-    if (!active || ending) return;
+    if (!active || ending || submitting || recordingBusy) return;
+    if (active.current_question && !window.confirm("End early? Only submitted answers will count. Any unsent recording or draft will be discarded.")) return;
     setEnding(true);
     setErr(null);
     const sessionId = active.id;
@@ -502,7 +519,7 @@ export default function VideoInterview() {
       );
       detachStream();
       setActive(null);
-      setAnswer("");
+      setAnswer(null);
       setEvaluation(null);
       setSessions((prev) => [ended, ...prev.filter((s) => s.id !== ended.id)]);
       setReportDetail(ended);
@@ -524,7 +541,7 @@ export default function VideoInterview() {
           `/video-interviews/${active.id}/device-state`,
           { camera_enabled: cam, microphone_enabled: mic }
         );
-        setActive(upd);
+        setActive((prev) => prev?.id === upd.id ? { ...prev, camera_enabled: cam, microphone_enabled: mic } : prev);
         setSessions((prev) =>
           prev.map((s) => (s.id === upd.id ? upd : s))
         );
@@ -567,11 +584,14 @@ export default function VideoInterview() {
     try {
       const s = await requestStream();
       await attachStream(s);
-      applyState(s, cameraOn, micOn);
+      applyState(s, true, true);
+      setCameraOn(true);
+      setMicOn(true);
+      void syncDeviceState(true, true);
     } catch (e) {
       setErr(mediaErr(e));
     }
-  }, [requestStream, attachStream, applyState, cameraOn, micOn]);
+  }, [requestStream, attachStream, applyState, syncDeviceState]);
 
   // -------------------------------------------------------------------------
   // Derived state
@@ -580,13 +600,13 @@ export default function VideoInterview() {
   const running = view === "room" && active !== null;
 
   const inProgressSessions = sessions.filter(
-    (s) => s.status === "in_progress"
+    (s) => s.interview_type === round && s.status === "in_progress"
   );
   const completedSessions = sessions.filter(
-    (s) => s.status === "completed"
+    (s) => s.interview_type === round && s.status === "completed"
   );
 
-  const startedMs = active ? new Date(active.started_at).getTime() : 0;
+  const startedMs = active ? new Date(/Z$|[+-]\d\d:\d\d$/.test(active.started_at) ? active.started_at : active.started_at + "Z").getTime() : 0;
   const timerSeconds =
     active && Number.isFinite(startedMs)
       ? Math.max(0, Math.floor((now - startedMs) / 1000))
@@ -640,18 +660,22 @@ export default function VideoInterview() {
   // -------------------------------------------------------------------------
 
   const renderHome = () => (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-4xl font-bold flex items-center gap-3">
+          <h1 className="text-2xl sm:text-4xl font-bold flex items-center gap-3">
             <Video size={32} className="text-violet-400" />
-            Video Interviews
+            {typeLabel(round)} Video Interview
           </h1>
-          <p className="text-white/50 mt-2">
-            Run a live camera + microphone interview for the roles you've
-            applied to. Choose a Technical or HR session — each is saved
-            separately so you can resume later.
+          <p className="text-white/60 mt-2">
+            {round === "hr"
+              ? "Introduce yourself, discuss strengths and growth areas, and practice behavioral questions. Allow camera and microphone access when you start."
+              : "Practice technical questions for a role you applied to. Allow camera and microphone access when you start."}
           </p>
+          <Link className="mt-3 inline-block text-sm text-violet-300 underline"
+            to={round === "hr" ? "/dashboard/video-interview" : "/dashboard/video-interview?type=hr"}>
+            Switch to {round === "hr" ? "Technical" : "HR"} Video Interview
+          </Link>
         </div>
       </div>
 
@@ -711,17 +735,11 @@ export default function VideoInterview() {
         ) : (
           <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
             {apps.map((app, index) => {
-              const defaultType: InterviewType =
-                typeof window !== "undefined" &&
-                new URLSearchParams(window.location.search).get("type") === "hr"
-                  ? "hr"
-                  : "technical";
-              const selectedType = startTypes[app.id] ?? defaultType;
               const inProgress = sessions.find(
                 (s) =>
                   s.status === "in_progress" &&
                   s.application_id === app.id &&
-                  s.interview_type === selectedType
+                  s.interview_type === round
               );
               const isStarting = startingId === app.id;
               return (
@@ -747,26 +765,6 @@ export default function VideoInterview() {
                     </p>
                   </div>
 
-                  {/* Interview flavour selector */}
-                  <div className="flex rounded-xl border border-white/10 p-0.5 bg-black/20">
-                    {(["technical", "hr"] as InterviewType[]).map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() =>
-                          setStartTypes((prev) => ({ ...prev, [app.id]: t }))
-                        }
-                        className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                          selectedType === t
-                            ? "bg-gradient-to-r from-violet-600 to-blue-600 text-white"
-                            : "text-white/50 hover:text-white/80"
-                        }`}
-                      >
-                        {typeLabel(t)}
-                      </button>
-                    ))}
-                  </div>
-
                   {inProgress ? (
                     <div className="flex items-center justify-between mt-auto">
                       <span className="text-xs text-violet-300 flex items-center gap-1.5">
@@ -789,8 +787,8 @@ export default function VideoInterview() {
                   ) : (
                     <Button
                       size="sm"
-                      onClick={() => void startInterview(app.id, selectedType)}
-                      disabled={isStarting}
+                      onClick={() => void startInterview(app.id, round)}
+                      disabled={startingId !== null}
                       className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto"
                     >
                       {isStarting ? (
@@ -798,7 +796,7 @@ export default function VideoInterview() {
                       ) : (
                         <Play size={14} />
                       )}
-                      Start {typeLabel(selectedType)} Interview
+                      {isStarting ? "Preparing questions..." : "Start " + typeLabel(round) + " Interview"}
                     </Button>
                   )}
                 </motion.div>
@@ -877,7 +875,7 @@ export default function VideoInterview() {
   // -------------------------------------------------------------------------
 
   const renderRoom = () => (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
       <header className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold text-white">
@@ -897,6 +895,46 @@ export default function VideoInterview() {
 
       {err && <ErrorBanner message={err} />}
 
+      {/* ---- Question & answer ---- */}
+      {currentQuestion && (
+        <div className="space-y-4 rounded-2xl border border-white/10 bg-white/5 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Sparkles size={14} className="text-violet-400" />
+              <span className="text-xs uppercase tracking-wider text-white/40">
+                {categoryLabel(currentQuestion.category)}
+              </span>
+              <span className="text-xs text-white/40">
+                Q{answeredCount + 1} of {maxQuestions}
+              </span>
+            </div>
+            {maxQuestions > 0 && (
+              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-violet-500 to-blue-500 transition-all"
+                  style={{ width: `${questionProgress}%` }}
+                />
+              </div>
+            )}
+          </div>
+
+          {currentQuestion.generated_by === "fallback" && currentQuestion.notice && (
+            <p className="text-yellow-400/80 text-xs">{currentQuestion.notice}</p>
+          )}
+
+          <h2 ref={questionRef} aria-live="polite" className="text-lg font-medium leading-relaxed">
+            {currentQuestion.question_text}
+          </h2>
+          {round === "hr" && (
+            <p className="text-sm text-amber-200/90">
+              {currentQuestion.category === "behavioral"
+                ? "Describe the situation, your responsibility, the action you took and the result."
+                : "Answer directly, give a specific example and connect it to the role."}
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-black">
         {cameraOn ? (
           <video
@@ -904,7 +942,7 @@ export default function VideoInterview() {
             autoPlay
             muted
             playsInline
-            className="aspect-video w-full object-cover"
+            className="aspect-video max-h-[38vh] w-full object-contain"
           />
         ) : (
           <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-violet-950 to-slate-950 text-white/40">
@@ -935,7 +973,7 @@ export default function VideoInterview() {
         <button
           type="button"
           onClick={toggleMic}
-          disabled={!stream}
+          disabled={!stream || recordingBusy || submitting || ending}
           className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-4 py-2 text-sm font-medium text-white transition hover:bg-white/20 disabled:opacity-50"
         >
           {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
@@ -944,7 +982,7 @@ export default function VideoInterview() {
         <button
           type="button"
           onClick={toggleCam}
-          disabled={!stream}
+          disabled={!stream || recordingBusy || submitting || ending}
           className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-4 py-2 text-sm font-medium text-white transition hover:bg-white/20 disabled:opacity-50"
         >
           {cameraOn ? (
@@ -956,39 +994,6 @@ export default function VideoInterview() {
         </button>
       </div>
 
-      {/* ---- Question & answer ---- */}
-      {currentQuestion && (
-        <div className="space-y-4 rounded-2xl border border-white/10 bg-white/5 p-5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Sparkles size={14} className="text-violet-400" />
-              <span className="text-xs uppercase tracking-wider text-white/40">
-                {categoryLabel(currentQuestion.category)}
-              </span>
-              <span className="text-xs text-white/40">
-                Q{answeredCount + 1} of {maxQuestions}
-              </span>
-            </div>
-            {maxQuestions > 0 && (
-              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-violet-500 to-blue-500 transition-all"
-                  style={{ width: `${questionProgress}%` }}
-                />
-              </div>
-            )}
-          </div>
-
-          {currentQuestion.generated_by === "fallback" && currentQuestion.notice && (
-            <p className="text-yellow-400/80 text-xs">{currentQuestion.notice}</p>
-          )}
-
-          <p className="text-sm leading-relaxed text-white/90">
-            {currentQuestion.question_text}
-          </p>
-        </div>
-      )}
-
       {!currentQuestion && answeredCount > 0 && (
         <div className="rounded-2xl border border-white/10 bg-white/5 p-5 text-center text-sm text-white/50">
           All {answeredCount} questions answered — click{" "}
@@ -997,11 +1002,39 @@ export default function VideoInterview() {
         </div>
       )}
 
+      {/* ---- Answer input ---- */}
+      {currentQuestion && (
+        <div className="space-y-3">
+          <VideoAnswerRecorder
+            key={currentQuestion.id}
+            stream={stream}
+            enabled={micOn && !submitting && !ending}
+            endpoint={"/video-interviews/" + active!.id + "/questions/" + currentQuestion.id + "/transcribe"}
+            onBusy={setRecordingBusy}
+            onText={setAnswer}
+          />
+          <div className="flex justify-end">
+            <Button
+              onClick={() => void submitAnswer()}
+              disabled={submitting || recordingBusy || ending || !answer?.proof}
+              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            >
+              {submitting ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Send size={14} />
+              )}
+              {submitting ? "Evaluating..." : answeredCount + 1 === maxQuestions ? "Submit and see score" : "Submit Answer"}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* ---- Latest evaluation ---- */}
       {lastEvaluation && (
         <div className="rounded-2xl border border-white/10 bg-white/5 p-5 space-y-3">
           <p className="text-xs uppercase tracking-wider text-white/40">
-            Evaluation
+            Previous answer
           </p>
           <div className="flex items-center gap-3">
             <span
@@ -1016,6 +1049,14 @@ export default function VideoInterview() {
               </span>
             )}
           </div>
+          {!lastEvaluation.expected_answer && <p className="text-sm">{lastEvaluation.correctness} {lastEvaluation.notice}</p>}
+          {lastEvaluation.expected_answer && (
+            <details className="rounded-xl bg-violet-500/10 p-4 text-sm">
+              <summary className="cursor-pointer">Expected answer</summary>
+              <p className="mt-2">{lastEvaluation.expected_answer}</p>
+              <p className="mt-2 text-white/60">{lastEvaluation.correctness} {lastEvaluation.notice}</p>
+            </details>
+          )}
           {lastEvaluation.strengths.length > 0 && (
             <div>
               <p className="text-[11px] uppercase tracking-wider text-emerald-400/80 mb-1">
@@ -1053,39 +1094,11 @@ export default function VideoInterview() {
         </div>
       )}
 
-      {/* ---- Answer input ---- */}
-      {currentQuestion && (
-        <div className="space-y-3">
-          <Textarea
-            value={answer}
-            onChange={(e) => setAnswer(e.target.value)}
-            placeholder="Type your answer here..."
-            rows={4}
-            disabled={submitting}
-            className="bg-white/5 border-white/10 text-white placeholder:text-white/30"
-          />
-          <div className="flex justify-end">
-            <Button
-              onClick={() => void submitAnswer()}
-              disabled={submitting || answer.trim().length === 0}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
-            >
-              {submitting ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Send size={14} />
-              )}
-              Submit Answer
-            </Button>
-          </div>
-        </div>
-      )}
-
       <div className="mt-2 flex items-center justify-center">
         <button
           type="button"
           onClick={() => void endInterview()}
-          disabled={ending}
+          disabled={ending || recordingBusy || submitting}
           className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:opacity-60"
         >
           {ending && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -1102,9 +1115,13 @@ export default function VideoInterview() {
   const renderReport = () => {
     const detail = reportDetail;
     const isHr = detail?.interview_type === "hr";
+    const practice = isHr ? (detail?.answered ?? [])
+      .filter((item) => item.evaluation.score < 10)
+      .sort((a, b) => a.evaluation.score - b.evaluation.score)
+      .slice(0, 3) : [];
 
     return (
-      <div className="space-y-8">
+      <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <button
             type="button"
@@ -1123,7 +1140,7 @@ export default function VideoInterview() {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold flex items-center gap-3">
+            <h1 className="text-2xl sm:text-4xl font-bold flex items-center gap-3">
               <Trophy size={32} className="text-yellow-400" />
               {isHr ? "HR Interview Report" : "Technical Interview Report"}
             </h1>
@@ -1152,11 +1169,37 @@ export default function VideoInterview() {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
-            {detail.report_generated_by === "fallback" && (
-              <div className="p-4 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm">
-                This report was generated with a fallback evaluator because the
-                AI service was unavailable.
-              </div>
+            {practice.length > 0 && (
+              <section className="space-y-4 rounded-xl border border-amber-400/20 bg-amber-400/5 p-5">
+                <h2 className="font-semibold text-amber-200">What to practice next</h2>
+                {practice.map(({ question, evaluation }) => (
+                  <div key={question.id}>
+                    <p className="font-medium">Q{question.question_index + 1} &middot; {evaluation.score}/10</p>
+                    <p className="text-sm text-white/70">{question.question_text}</p>
+                    <p className="mt-1 text-sm">{evaluation.feedback}</p>
+                  </div>
+                ))}
+              </section>
+            )}
+            {detail.answered.length > 0 && (
+              <details className="rounded-xl border border-white/10 p-4">
+                <summary className="cursor-pointer">Review answers ({detail.answered.length})</summary>
+                {detail.answered.map(({question, answer, evaluation}) => (
+                  <div key={question.id} className="mt-4 space-y-2 border-t border-white/10 pt-3">
+                    <h3>{question.question_text}</h3>
+                    <p className="whitespace-pre-wrap text-white/70">{answer}</p>
+                    {!evaluation.expected_answer && <p className="text-sm">{evaluation.correctness} {evaluation.notice}</p>}
+                    {evaluation.expected_answer && (
+                      <div className="rounded-lg bg-violet-500/10 p-3">
+                        <strong>Expected answer</strong>
+                        <p>{evaluation.expected_answer}</p>
+                        <p className="text-sm text-white/60">{evaluation.correctness}</p>
+                      </div>
+                    )}
+                    <p className="text-violet-200">{evaluation.score}/10 &middot; {evaluation.feedback}</p>
+                  </div>
+                ))}
+              </details>
             )}
             {detail.report_notice && (
               <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
@@ -1169,7 +1212,8 @@ export default function VideoInterview() {
                 <h2 className="text-lg font-semibold mb-4">
                   Scores by category
                 </h2>
-                <div className="h-64">
+                {detail.category_scores.map((c) => <p key={c.category} className="sm:hidden">{categoryLabel(c.category)} {c.score}/10</p>)}
+                <div className="hidden sm:block h-64">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={detail.category_scores}>
                       <CartesianGrid

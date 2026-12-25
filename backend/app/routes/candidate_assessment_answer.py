@@ -1,15 +1,24 @@
 # pyrefly: ignore [missing-import]
-from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+import logging
+import time
+from types import SimpleNamespace
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from app.services import voice_interview, mock_interview
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.deps import get_db
+from app.services import adaptive_irt
 from app import models, schemas
 from app.routes.candidate_assessments import _my_assignment, candidate_only
-from app.routes.candidate_assessment_start import _deadline_at, _sections_out
+from app.routes.candidate_assessment_start import (
+    _deadline_at,
+    _paper_settings,
+    _sections_out,
+)
+from app.services.assessment_snapshot import find_snapshot_question
 from app.services.code_executor import execute_code, validate_code
 from app.services.coding_tests import SUPPORTED_LANGUAGES, time_limit_seconds
 from app.services.notifications import create_notification
@@ -27,12 +36,23 @@ def _owned_question(
     db: Session,
     assignment: models.AssessmentAssignment,
     question_id: int,
-) -> models.AssessmentQuestion:
+) -> models.AssessmentQuestion | object:
     """Return the question only if it belongs to the assessment being tried.
 
-    A question from another assessment (or an unknown id) is rejected up front,
-    so a candidate can never answer a question outside their own attempt.
+    A snapshot assignment is answered strictly from its frozen paper: a
+    question from another assessment, an unknown id, or a question that was not
+    on the paper is rejected. Legacy assignments with no snapshot keep using the
+    live question bank.
     """
+    if assignment.paper_snapshot:
+        question = find_snapshot_question(assignment.paper_snapshot, question_id)
+        if question is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Question does not belong to this assessment",
+            )
+        return question
+
     question = (
         db.query(models.AssessmentQuestion)
         .join(
@@ -69,8 +89,8 @@ def _finalize_if_expired(
         return False
     if assignment.started_at is None:
         return False
-    deadline = _deadline_at(assignment.assessment, assignment.started_at)
-    if deadline is None or datetime.utcnow() <= deadline:
+    deadline = _deadline_at(_paper_settings(assignment), assignment.started_at)
+    if deadline is None or models.utc_now_naive() <= deadline:
         return False
     result = db.execute(
         update(models.AssessmentAssignment)
@@ -149,8 +169,8 @@ def _reload_writable(
             status_code=400, detail="Assessment has not been started"
         )
     if locked.started_at is not None:
-        deadline = _deadline_at(locked.assessment, locked.started_at)
-        if deadline is not None and datetime.utcnow() > deadline:
+        deadline = _deadline_at(_paper_settings(locked), locked.started_at)
+        if deadline is not None and models.utc_now_naive() > deadline:
             raise HTTPException(
                 status_code=409, detail="Assessment deadline has passed"
             )
@@ -172,7 +192,23 @@ def _upsert_answer(
     the insert) retries as an update so duplicates can never accumulate. The
     attempt is re-locked and re-checked here so a submission or expiry that
     happened after the request's earlier read cannot be written past."""
-    _reload_writable(db, assignment)
+    # MCQ saves acquire the row lock when fetching the paper. No external
+    # work or transaction release occurs before this adaptive insert.
+    adaptive = adaptive_irt.state(assignment)
+    locked = assignment if adaptive and data.get("selected_option") is not None else _reload_writable(db, assignment)
+    if adaptive:
+        if adaptive["ids"][-1] != question.id or adaptive["stop"]:
+            raise HTTPException(409, "Answer already locked. Reopen the attempt.")
+        answer = models.AssessmentAnswer(assignment_id=locked.id, question_id=question.id, **data)
+        db.add(answer)
+        db.flush()
+        if adaptive_irt.advance(db, locked):
+            locked.status = models.AssessmentAssignmentStatusEnum.submitted
+            locked.submitted_at = models.utc_now_naive()
+            _notify_company_submission(db, locked, auto=False)
+        db.commit()
+        db.refresh(answer)
+        return answer
     answer = (
         db.query(models.AssessmentAnswer)
         .filter(
@@ -215,33 +251,16 @@ def _upsert_answer(
 def _answer_out(
     answer: models.AssessmentAnswer, question: models.AssessmentQuestion
 ) -> schemas.AssessmentAnswerOut:
-    """Serialize an answer without leaking private evaluation data: per-case
-    results carry only index/pass/status/time (no hidden-case I/O)."""
-    results = [
-        schemas.CodingTestCaseResultOut(
-            case_index=int(r.get("case_index", 0) or 0),
-            passed=bool(r.get("passed", False)),
-            status=r.get("status", "error"),
-            stdout="",
-            stderr="",
-            time_ms=int(r.get("time_ms", 0) or 0),
-        )
-        for r in (answer.results or [])
-    ]
+    """Serialize an answer without leaking private evaluation data.
+
+    Grading verdicts, scores and per-case results are stored for company
+    reporting only and are never returned to the candidate.
+    """
     return schemas.AssessmentAnswerOut(
         question_id=question.id,
         question_type=question.question_type,
         selected_option=answer.selected_option,
         language=answer.language,
-        status=answer.status,
-        passed_cases=answer.passed_cases,
-        total_cases=answer.total_cases,
-        score=answer.score,
-        execution_time_ms=answer.execution_time_ms,
-        error_message=(
-            answer.error_message[:2000] if answer.error_message else None
-        ),
-        results=results,
         created_at=answer.created_at,
         updated_at=answer.updated_at,
     )
@@ -342,31 +361,39 @@ def get_my_attempt(
         )
 
     assessment = assignment.assessment
-    answer_rows = (
-        db.query(models.AssessmentAnswer, models.AssessmentQuestion)
-        .join(
-            models.AssessmentQuestion,
-            models.AssessmentAnswer.question_id == models.AssessmentQuestion.id,
-        )
+    settings = _paper_settings(assignment)
+    answer_rows = [] if adaptive_irt.state(assignment) else (
+        db.query(models.AssessmentAnswer)
         .filter(models.AssessmentAnswer.assignment_id == assignment.id)
+        .order_by(models.AssessmentAnswer.id)
         .all()
     )
-    answers = [_answer_out(answer, question) for answer, question in answer_rows]
+    answers = []
+    for answer in answer_rows:
+        if assignment.paper_snapshot:
+            question = find_snapshot_question(
+                assignment.paper_snapshot, answer.question_id
+            )
+        else:
+            question = db.get(models.AssessmentQuestion, answer.question_id)
+        if question is not None:
+            answers.append(_answer_out(answer, question))
 
     return schemas.CandidateAssessmentAttemptOut(
         attempt_id=assignment.id,
         assessment_id=assessment.id,
-        title=assessment.title,
-        description=assessment.description,
-        instructions=assessment.instructions,
+        title=settings.title,
+        description=settings.description,
+        instructions=settings.instructions,
         company_name=assessment.company.name,
         status=assignment.status,
-        duration_minutes=assessment.duration_minutes,
+        duration_minutes=settings.duration_minutes,
         started_at=assignment.started_at,
-        deadline_at=_deadline_at(assessment, assignment.started_at),
-        starts_at=assessment.starts_at,
-        ends_at=assessment.ends_at,
-        sections=_sections_out(db, assessment.id),
+        deadline_at=_deadline_at(settings, assignment.started_at),
+        starts_at=settings.starts_at,
+        ends_at=settings.ends_at,
+        sections=_sections_out(db, assignment),
+        adaptive=adaptive_irt.progress(assignment),
         answers=answers,
         submitted_at=assignment.submitted_at,
     )
@@ -375,6 +402,52 @@ def get_my_attempt(
 # ---------------------------------------------------------------------------
 # Save / update one answer
 # ---------------------------------------------------------------------------
+
+def _release_read_session(db):
+    # Only release the read transaction of a request-owned session. Never end
+    # a caller's external transaction. Answer writes re-lock and check expiry.
+    if db.info.get("request_owned") and not (db.dirty or db.deleted or db.new):
+        db.rollback()
+
+
+def _run_code(db, language, source, cases, limit, scope):
+    _release_read_session(db)
+    kwargs = {"build_scope":scope} if db.info.get("request_owned") else {}
+    result = execute_code(language, source, cases, time_limit=limit, **kwargs)
+    # No answer has been written. Retry only a failed sandbox launch/watchdog,
+    # never compilation failures, candidate timeouts or completed verdicts.
+    if getattr(result, "error", None) == "Sandbox unavailable":
+        time.sleep(0.25)
+        result = execute_code(language, source, cases, time_limit=limit, **kwargs)
+        logging.getLogger("recruito.runner.retry").warning(
+            "sandbox retry %s %s", language, "unavailable" if result.error else "completed")
+    return result
+
+
+@router.post("/{assessment_id}/samples")
+def run_samples(assessment_id: int, payload: schemas.AssessmentAnswerSaveIn,
+                current_user=Depends(candidate_only), db=Depends(get_db)):
+    """Run only published examples. Never persist a verdict or return runner logs."""
+    assignment = _my_assignment(db, current_user, assessment_id)
+    if _finalize_if_expired(db, assignment):
+        raise HTTPException(409, "Assessment deadline has passed")
+    _ensure_accepting_answers(assignment)
+    q = _owned_question(db, assignment, payload.question_id)
+    if q.question_type != "coding" or not q.sample_cases:
+        raise HTTPException(400, "No public examples for this question")
+    if payload.language not in (q.supported_languages or SUPPORTED_LANGUAGES):
+        raise HTTPException(400, "Unsupported language")
+    try:
+        validate_code(payload.code, payload.language)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    result = _run_code(db, payload.language, payload.code, q.sample_cases,
+                       q.time_limit_seconds or time_limit_seconds(),
+                       (current_user.id, assignment.id, q.id))
+    if result.error:
+        raise HTTPException(503, "Runner unavailable. Try again shortly.")
+    return {"examples": [case.status for case in result.test_results]}
+
 
 @router.post("/{assessment_id}/answers", response_model=schemas.AssessmentAnswerOut)
 def save_assessment_answer(
@@ -387,9 +460,9 @@ def save_assessment_answer(
 
     MCQ/aptitude/technical: ``selected_option``. Coding: ``code`` +
     ``language``, evaluated server-side against the hidden cases via the shared
-    Docker sandbox. Saving is an idempotent upsert — one row per question.
+    Docker sandbox. Adaptive choices are final once saved.
     """
-    assignment = _my_assignment(db, current_user, assessment_id)
+    assignment = _my_assignment(db, current_user, assessment_id, lock=payload.selected_option is not None)
     if _finalize_if_expired(db, assignment):
         raise HTTPException(
             status_code=409, detail="Assessment deadline has passed"
@@ -451,12 +524,15 @@ def save_assessment_answer(
             compile_error = True
             compile_detail = "This problem has no hidden test cases configured."
         else:
-            result = execute_code(
-                payload.language,
+            result = _run_code(
+                db, payload.language,
                 payload.code,
                 cases,
-                time_limit=question.time_limit_seconds or time_limit_seconds(),
+                limit=question.time_limit_seconds or time_limit_seconds(),
+                scope=(current_user.id, assignment.id, question.id),
             )
+            if getattr(result, "error", None) or (len(result.test_results) != len(cases) and not result.compile_error):
+                raise HTTPException(503, "Code runner unavailable. Retry saving before submitting.")
             passed_cases = sum(1 for r in result.test_results if r.passed)
             total_cases = len(result.test_results)
             compile_error = result.compile_error
@@ -475,7 +551,7 @@ def save_assessment_answer(
                 else 0
             )
             status_val = (
-                "passed" if passed_cases == total_cases else "failed"
+                "passed" if total_cases and passed_cases == total_cases else "failed"
             )
             error_message = None
 
@@ -516,6 +592,94 @@ def save_assessment_answer(
 
 
 # ---------------------------------------------------------------------------
+
+# Reuse the voice interview proof so a typed or replayed answer cannot be graded.
+
+
+def _voice_turn(db, user, assessment_id, question_id):
+    assignment = _my_assignment(db, user, assessment_id)
+    if _finalize_if_expired(db, assignment):
+        raise HTTPException(409, "Assessment deadline has passed")
+    _ensure_accepting_answers(assignment)
+    question = _owned_question(db, assignment, question_id)
+    if question.question_type != "interview":
+        raise HTTPException(400, "Choose an interview question")
+    return assignment, question
+
+
+@router.post("/{assessment_id}/questions/{question_id}/transcribe")
+def transcribe_turn(assessment_id: int, question_id: int, audio: UploadFile,
+                    preview: bool = False, current_user=Depends(candidate_only), db=Depends(get_db)):
+    assignment, q = _voice_turn(db, current_user, assessment_id, question_id)
+    speaker = SimpleNamespace(id=current_user.id, name=current_user.name,
+                              email=current_user.email, phone=getattr(current_user, "phone", None))
+    _release_read_session(db)
+    return voice_interview.transcribe(speaker, SimpleNamespace(application=None),
+                                      q, question_id, audio, preview)
+
+
+@router.post("/{assessment_id}/voice", response_model=schemas.AssessmentAnswerOut)
+def save_turn(assessment_id: int, payload: schemas.SpokenAssessmentAnswer,
+              current_user=Depends(candidate_only), db=Depends(get_db)):
+    assignment, q = _voice_turn(db, current_user, assessment_id, payload.question_id)
+    masked = voice_interview.verified_text(current_user, SimpleNamespace(application=None), q, payload)
+    ctx = SimpleNamespace(profile_skills=[], matched_skills=[], job_skills=[])
+    prompt = SimpleNamespace(question_index=q.question_order - 1,
+                             question_text=q.question_text, evaluation=q.rubric)
+    _release_read_session(db)
+    grade = mock_interview.evaluate_round(ctx, prompt, masked, q.rubric["kind"])
+    answer = _upsert_answer(db, assignment, q, {
+        "score": max(0, min(100, round(grade["score"] * 10))),
+        "status": "evaluated",
+        "results": {"transcript": masked, "evaluation": grade},
+    })
+    return _answer_out(answer, q)
+
+
+@router.get("/{assessment_id}/feedback")
+def candidate_feedback(assessment_id: int, current_user=Depends(candidate_only), db=Depends(get_db)):
+    from app.routes.company_assessment_results import _paper, _answers_index, _section_result
+    assignment = _my_assignment(db, current_user, assessment_id)
+    if assignment.status != models.AssessmentAssignmentStatusEnum.submitted:
+        raise HTTPException(409, "Submit the assessment first")
+    answers = _answers_index(db, assessment_id, [assignment.id]).get(assignment.id, {})
+    tips = {
+        "aptitude": "Practice timed estimates and check units before choosing an option.",
+        "technical": "Explain each concept with a working example and compare alternatives.",
+        "coding": "Trace boundary inputs, verify output formatting and test time complexity.",
+        "hr": "Use a specific situation, your own action and a measurable outcome.",
+        "technical_interview": "Explain the mechanism, justify trade-offs and show how you would test it.",
+    }
+    strengths, practice = [], []
+    for section, questions in _paper(db, assessment_id, assignment):
+        result = _section_result(section, questions, answers)
+        label = section.title
+        if result.percentage >= 75:
+            strengths.append(label)
+        else:
+            practice.append(label + " - " + tips[section.section_type])
+        if result.answered_questions < len(questions):
+            practice.append("Pace yourself to finish " + label + " on your next attempt.")
+        if any(answers.get(q.id) and answers[q.id].status == "error" for q in questions):
+            practice.append("Compile and run a public example before saving your solution.")
+    if adaptive_irt.state(assignment):
+        adaptive = adaptive_irt.report(assignment, answers)
+        strengths, practice = [], []
+        for row in adaptive["skills"]:
+            skill = row["topic"]
+            if row["ability"] is None:
+                practice.append(f"Try a longer {skill} set to gather more evidence.")
+            elif row["ability"] > 0:
+                strengths.append(skill)
+            else:
+                practice.append(f"Review {skill} fundamentals before trying harder questions.")
+        return dict(adaptive=adaptive, strengths=strengths,
+                    practice=practice or ["Try a harder mixed-topic practice set."],
+                    readiness="Experimental estimates only. Review the uncertainty for each topic")
+    return dict(strengths=strengths, practice=practice or ["Maintain accuracy with a timed mixed practice set."],
+                readiness="Ready for further evaluation" if strengths and not practice else
+                "Building consistency" if strengths else "More preparation recommended")
+
 # Submit the whole assessment
 # ---------------------------------------------------------------------------
 
@@ -544,6 +708,8 @@ def submit_assessment(
         )
     if assignment.status == models.AssessmentAssignmentStatusEnum.submitted:
         return _submit_out(db, assignment)
+    if adaptive_irt.state(assignment):
+        raise HTTPException(409, "Lock the current answer to continue the adaptive assessment.")
 
     result = db.execute(
         update(models.AssessmentAssignment)
@@ -554,7 +720,7 @@ def submit_assessment(
         )
         .values(
             status=models.AssessmentAssignmentStatusEnum.submitted,
-            submitted_at=datetime.utcnow(),
+            submitted_at=models.utc_now_naive(),
         )
         .execution_options(synchronize_session=False)
     )
