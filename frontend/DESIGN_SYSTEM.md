@@ -124,7 +124,7 @@ Every control uses `rc-focus` for a visible keyboard focus. Native controls take
 
 ## Public pages
 
-- The text of the landing page is in `content.ts`, the plans in `src/utils/pricing-plan.ts`. Only describe what the product does today. No invented customers, numbers or quotes.
+- The text of the landing page is in `content.ts`, the plans in `src/utils/pricing-plan.ts`, the privacy page in `src/pages/privacy/content.ts`. Only describe what the product does today. No invented customers, numbers or quotes.
 - Pictures are real screenshots with made-up data in `public/product`, one per theme and size. They always carry "Shown with sample data". Take new ones when a dashboard changes.
 - Nothing is loaded from other websites.
 - Sign in, sign up and password reset stand in `AuthPage`. Every field has a visible label, a placeholder is not a label.

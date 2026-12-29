@@ -1,3 +1,4 @@
+/* There is no payment system yet. A plan without `soon` can be used today. */
 export const pricingPlans = [
   {
     title: "Basic",
@@ -7,12 +8,13 @@ export const pricingPlans = [
       "Job match percentage",
       "Basic skill gap analysis",
       "AI chatbot for career guidance",
-      "Apply to limited job postings",
+      "Apply to jobs",
     ],
   },
   {
     title: "Job Seeker Pro",
-    price: "₹499 / month",
+    price: "Coming soon",
+    soon: true,
     features: [
      "Everything in Free",
       "Detailed skill gap analysis",
@@ -21,12 +23,11 @@ export const pricingPlans = [
       "Personalized learning resources",
       "Unlimited job applications",
     ],
-    bestValue: true,
   },
   {
     title: "Company Plan",
-    price: "₹2,999 / month",
-    company: true,
+    price: "Coming soon",
+    soon: true,
     features: [
        "Post and manage job vacancies",
       "View candidate match percentage",

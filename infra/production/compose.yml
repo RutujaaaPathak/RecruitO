@@ -31,7 +31,10 @@ services:
   web:
     <<: *common
     image: recruito-web:latest
-    build: {context: ../.., dockerfile: infra/production/web.Dockerfile}
+    build:
+      context: ../..
+      dockerfile: infra/production/web.Dockerfile
+      args: {CONTACT_EMAIL: "${CONTACT_EMAIL:?Fill in infra/production/.env}"}
     environment: {SITE_ADDRESS: "${SITE_ADDRESS:-${DOMAIN}}"}
     ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
     networks: [front]

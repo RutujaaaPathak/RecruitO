@@ -6,7 +6,8 @@ WORKDIR /site
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend ./
-RUN npm run build
+ARG CONTACT_EMAIL
+RUN test -n "$CONTACT_EMAIL" && VITE_CONTACT_EMAIL="$CONTACT_EMAIL" npm run build
 
 FROM caddy:2-alpine
 COPY infra/production/Caddyfile /etc/caddy/Caddyfile

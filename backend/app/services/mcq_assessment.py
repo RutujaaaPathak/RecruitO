@@ -28,7 +28,6 @@ from app.models import (
     McqQuestion,
 )
 from app.services import llm_client
-from app.services.mock_interview import build_context_section
 
 # Question rotation, in this exact order for every assessment.
 CATEGORIES = ["technical", "problem_solving", "situational", "behavioral"]
@@ -59,9 +58,9 @@ GROUNDING RULES — follow them without exception:
 1. Categories must be drawn from: technical, problem_solving, situational, behavioral.
 2. Distribute the requested number of questions evenly across these four
    categories (round-robin: technical, problem_solving, situational, behavioral).
-3. Ground every question in the SUPPLIED CONTEXT (the candidate's resume, the
-   selected job, its required skills and description). Questions must be
-   answerable from general role knowledge; never invent facts about the candidate.
+3. Ground every question in the SUPPLIED CONTEXT (the selected job, its required
+   skills and description). Questions must be answerable from general role
+   knowledge; never invent facts about the candidate.
 4. options: exactly 4 DIFFERENT, succinct and plausible options (a few words each).
 5. correct_index: the 0-based index into options of the SINGLE correct option;
    it MUST match the option text exactly.
@@ -180,11 +179,19 @@ def _coerce_correct_index(raw: Any) -> Optional[int]:
 # ---------------------------------------------------------------------------
 
 def build_generation_prompt(ctx: Any, total: int) -> str:
-    """Compose the prompt that produces ALL questions for one assessment."""
+    """Compose the prompt that produces ALL questions for one assessment.
+
+    It goes to an outside service, so it holds the job posting and nothing about the candidate.
+    The privacy page promises this.
+    """
+    skills = ", ".join(ctx.job_skills) if ctx.job_skills else "None listed"
     rotation = ", ".join(CATEGORIES)
     return f"""SUPPLIED CONTEXT (the ONLY facts you may use):
 
-{build_context_section(ctx)}
+JOB TITLE: {ctx.job_title or 'N/A'}
+REQUIRED SKILLS: {skills}
+JOB DESCRIPTION:
+{ctx.job_description or 'N/A'}
 
 NUMBER OF QUESTIONS: {total}
 

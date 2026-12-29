@@ -238,6 +238,7 @@ export default function Signup() {
             : "Create account"}
         </button>
       </form>
+      <p className="mt-4 text-sm text-soft">Read <Link to="/privacy" target="_blank" className={button.text}>how we handle your data</Link> before you sign up. It opens in a new tab.</p>
       <p className="mt-8 text-sm text-soft">Already have an account? <Link to="/signin" className={button.text}>Sign in</Link></p>
     </AuthPage>
   );

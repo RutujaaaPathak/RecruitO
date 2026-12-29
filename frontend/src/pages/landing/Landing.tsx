@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
+import { Link } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { Brand, ProductShot, ThemeButton, useTitle, type Side } from "../../components/public";
 import { SkipLink } from "../../components/shell";
-import { ButtonLink, Tag } from "../../components/system";
+import { ButtonLink } from "../../components/system";
 import { panel } from "../../components/system/styles";
 import { usePublicTheme } from "../../lib/browserTheme";
 import { pricingPlans } from "../../utils/pricing-plan";
@@ -99,13 +100,14 @@ export default function Landing() {
 
       <section id="pricing" className={cn(frame, "scroll-mt-16 pt-24 sm:pt-28")}>
         <h2 className={title}>Pricing</h2>
-        <p className={lead}>Every account starts without payment.</p>
+        <p className={lead}>RecruitO is free to use today, for candidates and companies. Paid plans will come later.</p>
         <div className="mt-10 grid gap-6 md:grid-cols-3">{pricingPlans.map(plan =>
-          <section key={plan.title} aria-label={plan.title} className={cn(panel, "flex flex-col p-6", plan.bestValue && "border-brand")}>
-            <div className="flex min-h-6 items-center justify-between gap-2"><h3 className="text-[15px] font-semibold">{plan.title}</h3>{plan.bestValue && <Tag tone="brand">Best value</Tag>}</div>
-            <p className="mt-3 text-[28px] font-semibold tracking-[-0.03em] tabular-nums">{plan.price}</p>
+          <section key={plan.title} aria-label={plan.title} className={cn(panel, "flex flex-col p-6")}>
+            <h3 className="text-[15px] font-semibold">{plan.title}</h3>
+            <p className={cn("mt-3 text-[28px] font-semibold tracking-[-0.03em]", plan.soon && "text-soft")}>{plan.price}</p>
             <ul className="mb-8 mt-6 flex-1 space-y-2.5 text-sm text-soft">{plan.features.map(f => <li key={f} className="flex gap-2.5"><Check size={16} aria-hidden className="mt-0.5 shrink-0 text-brand-ink" />{f}</li>)}</ul>
-            <ButtonLink to={plan.company ? "/signup?role=company" : "/signup"} aria-label={`Create account: ${plan.title}`} className="w-full">Create account</ButtonLink>
+            {plan.soon ? <p className="flex min-h-10 items-center text-sm text-soft">Not on sale yet</p>
+              : <ButtonLink to="/signup" aria-label={`Create account: ${plan.title}`} className="w-full">Create account</ButtonLink>}
           </section>)}</div>
       </section>
 
@@ -121,7 +123,8 @@ export default function Landing() {
     <footer className="border-t border-line">
       <div className={cn(frame, "flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-8")}>
         <Brand />
-        <ul className="-mx-2 flex flex-wrap text-sm">{sections.map(s => <li key={s.href}><a href={s.href} className="rc-focus inline-block rounded-lg px-2 py-2 text-soft transition-colors hover:text-ink">{s.text}</a></li>)}</ul>
+        <ul className="-mx-2 flex flex-wrap text-sm">{sections.map(s => <li key={s.href}><a href={s.href} className="rc-focus inline-block rounded-lg px-2 py-2 text-soft transition-colors hover:text-ink">{s.text}</a></li>)}
+          <li><Link to="/privacy" className="rc-focus inline-block rounded-lg px-2 py-2 text-soft transition-colors hover:text-ink">Privacy</Link></li></ul>
       </div>
     </footer>
   </div>;

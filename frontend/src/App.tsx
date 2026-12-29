@@ -19,6 +19,7 @@ const CompanyOffers = lazy(() => import("./pages/company_dashboard/hiring/Offers
 const RecruiterAssistant = lazy(() => import("./pages/company_dashboard/hiring/Assistant"));
 
 const Landing = lazy(() => import("./pages/landing/Landing"));
+const Privacy = lazy(() => import("./pages/privacy/Privacy"));
 const SignIn = lazy(() => import("./pages/auth/SignIn"));
 const Signup = lazy(() => import("./pages/auth/Signup"));
 const ResetPassword = lazy(() => import("./pages/auth/ResetPassword"));
@@ -101,6 +102,7 @@ function App() {
       <Routes>
         {/* Public Routes */}
         <Route path="/" element={<Landing />} />
+        <Route path="/privacy" element={<Privacy />} />
         <Route path="/signin" element={<SignIn />} />
         <Route path="/signup" element={<Signup />} />
         <Route path="/reset-password" element={<ResetPassword />} />

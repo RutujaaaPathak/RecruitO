@@ -25,9 +25,10 @@ Https is required, not optional: browsers allow the camera and microphone for vi
 
 ## Decide before the website is public
 
-- **Privacy page.** The site collects resumes, recordings of answers and personal data, and an outside AI service reads
-  some of it. Visitors must be told what is kept, why, for how long, and whom to ask. There is no such page yet.
-- **Prices.** The landing page shows prices, but there is no payment system. Remove them or say that they come later.
+- **Privacy page.** It is at `/privacy` and describes what the code does today. Read it, have someone who knows the law in
+  your country check it, and choose the address people may write to (`CONTACT_EMAIL`). When the handling of data changes,
+  change `frontend/src/pages/privacy/content.ts` too.
+- **Prices.** Paid plans are shown as "Coming soon", because there is no payment system.
 - **Local database password.** A word in `Trial.txt`, which is on GitHub, is also the database password of the development
   computer. Change it there. The server has its own password, so it is not affected.
 

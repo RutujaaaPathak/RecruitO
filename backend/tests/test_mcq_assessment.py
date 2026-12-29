@@ -186,11 +186,18 @@ def test_category_rotation_repeats_round_robin():
 def test_build_generation_prompt_is_grounded():
     prompt = build_generation_prompt(_ctx(), 20)
     assert "SUPPLIED CONTEXT" in prompt
-    assert "Sara Chen" in prompt
     assert "Backend Engineer" in prompt
+    assert "kubernetes" in prompt and "Requires Python and AWS" in prompt
     assert "NUMBER OF QUESTIONS: 20" in prompt
     assert "technical, problem_solving, situational, behavioral" in prompt
     assert "recruito" in MCQ_SYSTEM_PROMPT.lower()
+
+
+def test_prompt_holds_nothing_about_the_candidate():
+    """The prompt leaves the server. The privacy page says that it holds the job posting only."""
+    prompt = build_generation_prompt(_ctx(profile_skills=["cobol"], resume_text="Worked at Globex"), 20)
+    for private in ("Sara", "sara@example.com", "cobol", "Globex", "62", "71"):
+        assert private not in prompt
 
 
 # ---------------------------------------------------------------------------
