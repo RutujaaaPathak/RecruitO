@@ -13,10 +13,13 @@ import { parseApiDate } from "../lib/datetime";
 interface NotificationsBellProps {
   /* Extra classes for the trigger button so it blends with its shell. */
   buttonClassName?: string;
+  /* Replaces the colors of the open list. */
+  panelClassName?: string;
 }
 
 export default function NotificationsBell({
   buttonClassName = "",
+  panelClassName = "rounded-xl border-gray-200 dark:border-white/10 bg-white dark:bg-[#111827] shadow-2xl",
 }: NotificationsBellProps) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -97,7 +100,7 @@ export default function NotificationsBell({
     if (type === "application") return "bg-blue-500";
     if (type === "interview") return "bg-green-500";
     if (type === "assessment") return "bg-amber-500";
-    return "bg-violet-500";
+    return "bg-brand";
   };
 
   return (
@@ -110,6 +113,7 @@ export default function NotificationsBell({
         `}
         title="Notifications"
         aria-label="Notifications"
+        aria-expanded={open}
       >
         <Bell size={18} />
         {unreadCount > 0 && (
@@ -120,7 +124,7 @@ export default function NotificationsBell({
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-80 max-h-96 flex flex-col rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#111827] shadow-2xl overflow-hidden z-50">
+        <div className={`absolute right-0 mt-2 w-80 max-h-96 flex flex-col border overflow-hidden z-50 ${panelClassName}`}>
           <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-white/10">
             <span className="text-sm font-semibold text-gray-900 dark:text-white">
               Notifications
@@ -128,7 +132,7 @@ export default function NotificationsBell({
             {unreadCount > 0 && (
               <button
                 onClick={onMarkAllRead}
-                className="flex items-center gap-1 text-xs text-indigo-600 dark:text-violet-400 hover:underline"
+                className="flex items-center gap-1 text-xs text-brand-ink hover:underline"
               >
                 <CheckCheck size={14} />
                 Mark all read
@@ -152,7 +156,7 @@ export default function NotificationsBell({
                   key={note.id}
                   onClick={() => onOpenNotification(note)}
                   className={`w-full text-left px-4 py-3 border-b border-gray-100 dark:border-white/5 transition-colors hover:bg-gray-50 dark:hover:bg-white/5 ${
-                    note.read ? "" : "bg-violet-500/5 dark:bg-violet-500/10"
+                    note.read ? "" : "bg-brand-tint"
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -165,7 +169,7 @@ export default function NotificationsBell({
                           {note.title}
                         </p>
                         {!note.read && (
-                          <span className="text-[10px] font-semibold text-violet-400 shrink-0">
+                          <span className="text-[10px] font-semibold text-brand-ink shrink-0">
                             NEW
                           </span>
                         )}

@@ -26,6 +26,7 @@ export const pricingPlans = [
   {
     title: "Company Plan",
     price: "₹2,999 / month",
+    company: true,
     features: [
        "Post and manage job vacancies",
       "View candidate match percentage",

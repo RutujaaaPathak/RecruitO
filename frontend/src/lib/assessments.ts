@@ -3,6 +3,11 @@ import type { AssessmentAssignmentStatus } from "./assignments";
 import { parseApiDate, toDateTimeLocalInput } from "./datetime";
 
 export type AssessmentStatus = "draft" | "published" | "closed";
+export type AssessmentType = "aptitude" | "technical_mcq" | "coding";
+export type SimpleAssessmentType = Extract<
+  AssessmentType,
+  "aptitude" | "technical_mcq"
+>;
 
 export type AssessmentSectionType =
   | "aptitude"
@@ -17,6 +22,7 @@ export interface Assessment {
   title: string;
   description: string | null;
   instructions: string | null;
+  assessment_type?: AssessmentType | null;
   status: AssessmentStatus;
   duration_minutes: number | null;
   starts_at: string | null;
@@ -54,16 +60,61 @@ export interface AssessmentDetail extends Assessment {
 }
 
 export interface AssessmentPayload {
+  initial_section?: AssessmentSectionType;
+  requirement?: string;
+  target_percent?: number;
+  interview_count?: number;
   title: string;
   description: string | null;
   instructions: string | null;
+  assessment_type?: AssessmentType | null;
   status: AssessmentStatus;
   duration_minutes: number | null;
   starts_at: string | null;
   ends_at: string | null;
 }
 
+export interface SimpleAssessmentPayload {
+  title: string;
+  assessment_type: SimpleAssessmentType;
+  question_count: number;
+  starts_at: string;
+  candidate_ids: number[];
+}
+
+export type SimpleJobStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type SimpleJobStage =
+  | "requested"
+  | "generating"
+  | "validating"
+  | "assigning"
+  | "completed"
+  | "failed";
+
+export interface SimpleAssessmentJob {
+  id: number;
+  company_id: number;
+  assessment_id: number | null;
+  section_id: number | null;
+  status: SimpleJobStatus;
+  stage: SimpleJobStage;
+  request: Record<string, unknown> | null;
+  result_summary: Record<string, unknown> | null;
+  error: string | null;
+  attempts: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AssessmentSectionPayload {
+  settings?: Record<string, unknown>;
   section_type: AssessmentSectionType;
   title: string;
   marks: number | null;
@@ -79,6 +130,7 @@ export interface AssessmentFormState {
   title: string;
   description: string;
   instructions: string;
+  assessment_type?: AssessmentType | null;
   status: AssessmentStatus;
   duration: string;
   startsAt: string;
@@ -86,6 +138,13 @@ export interface AssessmentFormState {
 }
 
 export interface SectionFormState {
+  priorSettings?: Record<string, unknown>;
+  adaptive?: boolean;
+  limit?: string;
+  topics?: string;
+  low?: string;
+  high?: string;
+  precision?: string;
   section_type: AssessmentSectionType;
   title: string;
   marks: string;
@@ -121,29 +180,27 @@ export const SECTION_TYPE_LABELS: Record<AssessmentSectionType, string> = {
 
 export function assessmentStatusBadgeClass(status: AssessmentStatus): string {
   if (status === "published") {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (status === "draft") {
-    return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400";
+    return "bg-warn-tint text-warn";
   }
-  return "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400";
+  return "bg-bad-tint text-bad";
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "Not set";
   const date = parseApiDate(iso);
   if (!date) return "Not set";
-  return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  })}`;
+  return date.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-export function emptyAssessmentForm(): AssessmentFormState {
+export function emptyAssessmentForm(type?: AssessmentType | null): AssessmentFormState {
   return {
     title: "",
     description: "",
     instructions: "",
+    assessment_type: type ?? null,
     status: "draft",
     duration: "",
     startsAt: "",
@@ -158,6 +215,7 @@ export function assessmentToFormState(
     title: assessment.title,
     description: assessment.description ?? "",
     instructions: assessment.instructions ?? "",
+    assessment_type: assessment.assessment_type ?? null,
     status: assessment.status,
     duration:
       assessment.duration_minutes != null
@@ -216,13 +274,12 @@ export function assessmentFormToPayload(
     title: form.title.trim(),
     description: trimmedDescription || null,
     instructions: trimmedInstructions || null,
+    assessment_type: form.assessment_type ?? null,
     status: form.status,
     duration_minutes: form.duration.trim()
       ? Number(form.duration.trim())
       : null,
-    starts_at: form.startsAt
-      ? new Date(form.startsAt).toISOString()
-      : null,
+    starts_at: form.startsAt ? new Date(form.startsAt).toISOString() : null,
     ends_at: form.endsAt ? new Date(form.endsAt).toISOString() : null,
   };
 }
@@ -235,10 +292,20 @@ export function emptySectionForm(): SectionFormState {
   };
 }
 
+function adaptiveFields(value: unknown) {
+  const p = value as {length:number; topics?:string[]; low?:string; high?:string; target_sd?:number} | undefined;
+  if (!p) return {};
+  return {limit:String(p.length), topics:p.topics?.join(", "), low:p.low, high:p.high,
+    precision:p.target_sd == null ? "" : String(p.target_sd)};
+}
+
 export function sectionToFormState(
   section: AssessmentSection
 ): SectionFormState {
   return {
+    priorSettings: section.settings ?? {},
+    adaptive: !!section.settings?.adaptive_v1,
+    ...adaptiveFields(section.settings?.adaptive_v1),
     section_type: section.section_type,
     title: section.title,
     marks: section.marks != null ? String(section.marks) : "",
@@ -248,6 +315,12 @@ export function sectionToFormState(
 export function validateSectionForm(form: SectionFormState): string | null {
   if (!form.title.trim()) {
     return "Section title is required.";
+  }
+  if (form.adaptive && ["aptitude","technical"].includes(form.section_type)) {
+    const n = Number(form.limit ?? "10");
+    if (!Number.isInteger(n) || n<3 || n>60) return "Choose a limit between 3 and 60.";
+    const levels = ["easy","medium","hard"];
+    if (levels.indexOf(form.low ?? "easy")>levels.indexOf(form.high ?? "hard")) return "Check your difficulty range.";
   }
   if (form.marks.trim()) {
     const marks = Number(form.marks);
@@ -261,7 +334,17 @@ export function validateSectionForm(form: SectionFormState): string | null {
 export function sectionFormToPayload(
   form: SectionFormState
 ): AssessmentSectionPayload {
+  const settings = {...form.priorSettings};
+  const wasAdaptive = !!settings.adaptive_v1;
+  delete settings.adaptive_v1;
+  if (form.adaptive && ["aptitude","technical"].includes(form.section_type)) {
+    settings.adaptive_v1 = {length:Number(form.limit ?? "10"),
+      topics:(form.topics ?? "").split(",").map(t=>t.trim()).filter(Boolean),
+      low:form.low ?? "easy", high:form.high ?? "hard",
+      target_sd:form.precision ? Number(form.precision) : null};
+  }
   return {
+    ...(settings.adaptive_v1 || wasAdaptive ? {settings} : {}),
     section_type: form.section_type,
     title: form.title.trim(),
     marks: form.marks.trim() ? Number(form.marks.trim()) : null,
@@ -280,6 +363,27 @@ export function createAssessment(
   payload: AssessmentPayload
 ): Promise<Assessment> {
   return api.post<Assessment>("/assessments", payload);
+}
+
+export function createSimpleAssessment(
+  payload: SimpleAssessmentPayload
+): Promise<SimpleAssessmentJob> {
+  return api.post<SimpleAssessmentJob>("/assessments/simple", payload);
+}
+
+export function getSimpleAssessmentJob(
+  jobId: number
+): Promise<SimpleAssessmentJob> {
+  return api.get<SimpleAssessmentJob>(`/assessments/simple/jobs/${jobId}`);
+}
+
+export function resumeSimpleAssessmentJob(
+  jobId: number
+): Promise<SimpleAssessmentJob> {
+  return api.post<SimpleAssessmentJob>(
+    `/assessments/simple/jobs/${jobId}/resume`,
+    {}
+  );
 }
 
 export function updateAssessment(
@@ -344,6 +448,9 @@ export interface AssessmentSectionResult {
 }
 
 export interface AssessmentResult {
+  evaluation_summary?: string | null;
+  /** pending: code is still being graded. attention: a system fault, not a wrong answer. */
+  grading?: "final" | "pending" | "attention";
   assignment_id: number;
   assessment_id: number;
   assessment_title: string;
@@ -368,7 +475,8 @@ export interface AssessmentQuestionResult {
   section_type: AssessmentSectionType;
   section_title: string;
   question_order: number;
-  question_type: "mcq" | "coding";
+  question_type: "mcq" | "coding" | "interview";
+  evaluation_method?: string | null;
   question_text: string;
   title: string | null;
   category: string | null;

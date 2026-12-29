@@ -1,88 +1,40 @@
-import { useNavigate, NavLink, Outlet } from "react-router-dom";
-import { Button } from "@/components/ui/button";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { Outlet, useLocation } from "react-router-dom";
+import { Drawer, Rail, SkipLink, TopBar } from "../../components/shell";
+import { HOME, footer, groups, placeOf } from "../../components/admin/navigation";
+import { Placeholder } from "../../components/system";
 import { useAuthStore } from "../../store/AuthStore";
-import NotificationsBell from "../../components/NotificationsBell";
+import useTheme from "../company_dashboard/hooks/useTheme";
+import { MonitoringBadge, MonitoringProvider } from "./MLSignals";
 
 export default function AdminLayout() {
-  const navigate = useNavigate();
-  const logout = useAuthStore((state) => state.logout);
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const { pathname } = useLocation();
+  const { theme, setTheme } = useTheme();
+  const name = useAuthStore(state => state.name);
+  const dark = theme === "dark";
 
-  const navItems = [
-    { name: "Dashboard", path: "/admin" },
-    { name: "Users", path: "/admin/users" },
-    { name: "Companies", path: "/admin/companies" },
-    { name: "Jobs", path: "/admin/jobs" },
-    { name: "Applications", path: "/admin/applications" },
-    { name: "Interviews", path: "/admin/interviews" },
-    { name: "AI Insights", path: "/admin/ai-insights" },
-    { name: "Reports", path: "/admin/reports" },
-    { name: "Notifications", path: "/admin/notifications" },
-    { name: "Settings", path: "/admin/settings" },
-  ];
+  // A rotated tablet must not keep the drawer open over the fixed sidebar.
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 768px)");
+    const close = () => { if (wide.matches) setOpen(false); };
+    wide.addEventListener("change", close);
+    return () => wide.removeEventListener("change", close);
+  }, []);
 
-  return (
-    <div className="min-h-screen bg-[#0f172a] text-white flex">
-
-      {/* SIDEBAR */}
-      <aside className="w-64 bg-[#0b1120] border-r border-white/10 px-6 py-8 flex flex-col">
-
-        <h2 className="text-xl font-semibold mb-10 tracking-wide">
-          RecruitO Admin
-        </h2>
-
-        <nav className="space-y-2 flex-1">
-          {navItems.map((item) => (
-            <NavLink
-              key={item.name}
-              to={item.path}
-              end={item.path === "/admin"}
-              className={({ isActive }) =>
-                `block px-4 py-2 rounded-xl transition ${
-                  isActive
-                    ? "bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-md"
-                    : "text-white/70 hover:bg-white/5 hover:text-white"
-                }`
-              }
-            >
-              {item.name}
-            </NavLink>
-          ))}
-        </nav>
-
-        <Button
-          variant="destructive"
-          className="mt-6 rounded-xl"
-          onClick={() => {
-            logout();
-            navigate("/signin");
-          }}
-        >
-          Logout
-        </Button>
-      </aside>
-
-      {/* MAIN AREA */}
-      <div className="flex-1 flex flex-col">
-
-        <div className="flex justify-between items-center px-10 py-6 border-b border-white/10 bg-[#111827]">
-          <h1 className="text-2xl font-semibold">
-            Admin Dashboard
-          </h1>
-
-          <div className="flex items-center gap-3">
-            <NotificationsBell buttonClassName="hover:bg-white/5 text-gray-300" />
-
-            <Avatar className="cursor-pointer hover:scale-105 transition">
-              <AvatarFallback>AD</AvatarFallback>
-            </Avatar>
-          </div>
-        </div>
-
-        <div className="flex-1 px-10 py-10 bg-gradient-to-b from-[#111827] to-[#0f172a]">
-          <Outlet />
-        </div>
-      </div>
+  const rail = (onOpen?: () => void) => <Rail label="Administration" home={HOME} groups={groups} footer={footer} onOpen={onOpen} />;
+  return <MonitoringProvider><div className="rc-app flex h-dvh bg-canvas text-ink">
+    <SkipLink />
+    <aside className="hidden w-60 shrink-0 border-r border-line md:block">{rail()}</aside>
+    <Drawer open={open} setOpen={setOpen} menuRef={menuRef}>{rail(() => setOpen(false))}</Drawer>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <TopBar place={placeOf(pathname)} dark={dark} toggle={() => setTheme(dark ? "light" : "dark")} menuOpen={open} onMenu={() => setOpen(true)} menuRef={menuRef}
+        className="relative" profile={{ path: "/admin/settings", label: "My profile", name, note: "Administrator" }}><MonitoringBadge /></TopBar>
+      {/* The key starts every page at its top. */}
+      <main key={pathname} id="content" tabIndex={-1} className="rc-page relative min-h-0 flex-1 overflow-y-auto p-4 outline-none sm:p-6 lg:p-10">
+        <div className={pathname.replace(/\/+$/, "") === HOME ? undefined : "mx-auto max-w-7xl"}><Suspense fallback={<Placeholder className="h-64" />}><Outlet /></Suspense></div>
+      </main>
     </div>
-  );
+  </div></MonitoringProvider>;
 }

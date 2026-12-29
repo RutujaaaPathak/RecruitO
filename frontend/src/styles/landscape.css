@@ -1,0 +1,158 @@
+/* The landscape at the top of the dashboards. The light theme is day, the dark theme is night.
+   `data-part` is the part of the day. See DESIGN_SYSTEM.md. */
+.rc-scene {
+  --sky-a: #a9d3ea;
+  --sky-b: #d3ebf1;
+  --sky-c: #f8f3df;
+  --far: #9fc3cf;
+  --mid: #5f96a3;
+  --front: #1c4258;
+  --front-b: #14314a;
+  --sun: #ffc845;
+  --halo: #fff3cf;
+  --tree: #3c7382;
+  --tree-front: #0f2a40;
+  --dot: #ffc23d;
+  --dot-line: #14314a;
+  --said: #12243a;
+  --said-soft: #26405a;
+  --cloud: #ffffff;
+}
+.rc-scene[data-part="morning"] {
+  --sky-a: #b8d8ea;
+  --sky-b: #f3e3dc;
+  --sky-c: #ffdcae;
+  --far: #b6bfcd;
+  --mid: #6f94a4;
+  --sun: #ffb84a;
+  --halo: #fff0d2;
+}
+.rc-scene[data-part="evening"],
+.rc-scene[data-part="night"] {
+  --sky-a: #f7d9b3;
+  --sky-b: #fbc9a0;
+  --sky-c: #f7a98c;
+  --far: #cf8f8d;
+  --mid: #7f6580;
+  --front: #2c3a5e;
+  --front-b: #1e2a49;
+  --tree: #5d4d6c;
+  --tree-front: #18233f;
+  --sun: #fff0b8;
+  --halo: #ffe3a6;
+  --dot-line: #1e2a49;
+  --cloud: #ffe9d2;
+}
+.dark .rc-scene {
+  --sky-a: #0a1530;
+  --sky-b: #14284f;
+  --sky-c: #29467a;
+  --far: #1d3866;
+  --mid: #152a50;
+  --front: #0c1a34;
+  --front-b: #0a1322;
+  --tree: #0f2142;
+  --tree-front: #071021;
+  --sun: #fbf1d3;
+  --halo: #8fb0e6;
+  --dot: #ffc95c;
+  --dot-line: transparent;
+  --said: #ffffff;
+  --said-soft: #d3def2;
+  --cloud: #3a5890;
+}
+.dark .rc-scene[data-part="evening"] {
+  --sky-a: #14173d;
+  --sky-b: #4a3563;
+  --sky-c: #b8636a;
+  --far: #5a3c66;
+  --mid: #33284f;
+  --front: #151a38;
+  --front-b: #0a1322;
+  --tree: #241d40;
+  --halo: #ffb48a;
+}
+
+.rc-scene .rc-star,
+.rc-scene .rc-moon {
+  opacity: 0;
+}
+.dark .rc-scene .rc-star {
+  opacity: 1;
+}
+.dark .rc-scene .rc-moon {
+  opacity: 1;
+}
+.dark .rc-scene .rc-bird {
+  opacity: 0;
+}
+.rc-scene .rc-dot {
+  fill: var(--dot);
+  stroke: var(--dot-line);
+  stroke-width: 1.5;
+}
+.dark .rc-scene .rc-dot {
+  stroke: rgb(255 190 80 / 0.28);
+  stroke-width: 7;
+}
+/* The hill is a drawing. This names its color as the background of the words on it, for tools that measure contrast. */
+.rc-scene .rc-hill {
+  background-color: var(--front);
+  background-clip: text;
+}
+/* Layers follow the pointer a little, the far ones less. */
+.rc-scene .rc-layer {
+  transform: translate(calc(var(--mx, 0) * var(--depth) * 1px), calc(var(--my, 0) * var(--depth) * 0.4px));
+}
+
+@keyframes rc-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@keyframes rc-up {
+  from { transform: translateY(var(--from, 90px)); }
+}
+@keyframes rc-drift {
+  from { transform: translateX(-24px); }
+  to { transform: translateX(36px); }
+}
+@keyframes rc-twinkle {
+  50% { opacity: 0.35; }
+}
+@keyframes rc-ping {
+  from { transform: scale(1); opacity: 0.7; }
+  70%, to { transform: scale(3.4); opacity: 0; }
+}
+@keyframes rc-draw {
+  from { stroke-dashoffset: 1; }
+}
+@keyframes rc-grow-y {
+  from { transform: scaleY(0); }
+}
+@keyframes rc-grow-x {
+  from { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rc-scene .rc-layer { transition: transform 900ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .rc-scene .rc-cloud { animation: rc-drift 38s ease-in-out infinite alternate; will-change: transform; }
+  .dark .rc-scene .rc-star { animation: rc-twinkle 5s ease-in-out infinite; }
+  .rc-scene .rc-ping { animation: rc-ping 3.2s ease-out infinite; animation-delay: 2.4s; }
+  .rc-scene[data-intro] .rc-up { animation: rc-up 1300ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+  .rc-scene[data-intro] .rc-said > * { animation: rc-rise 700ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+  .rc-scene[data-intro] .rc-said > :nth-child(2) { animation-delay: 90ms; }
+  .rc-scene[data-intro] .rc-said > :nth-child(3) { animation-delay: 180ms; }
+  .rc-scene[data-intro] .rc-lit { animation: rc-draw 1700ms 250ms cubic-bezier(0.5, 0, 0.2, 1) backwards; }
+
+  /* Every page arrives softly, charts grow from their axis. */
+  .rc-page > * { animation: rc-rise 320ms cubic-bezier(0.16, 1, 0.3, 1); }
+  .rc-grow-y { transform-origin: bottom; animation: rc-grow-y 700ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+  .rc-grow-x { transform-origin: left; animation: rc-grow-x 800ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+  .rc-ring { animation: rc-draw 1200ms 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+}
+
+/* Day turns into night in a circle that opens from the switch. See lib/sweep.ts. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}

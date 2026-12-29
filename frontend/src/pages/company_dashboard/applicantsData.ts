@@ -1,7 +1,8 @@
 export interface Applicant {
   name: string;
   role: string;
-  match: number;
+  /** Null when the resume was not scored. */
+  match: number | null;
   status: string;
   strengths?: string[];
   gaps?: string[];
@@ -11,6 +12,7 @@ export interface Applicant {
  * Shape returned by the backend /applications endpoints (ApplicationOut).
  */
 export interface ApiApplication {
+  hiring_stage?: string | null;
   id: number;
   job_id: number;
   user_id: number;
@@ -32,7 +34,7 @@ export function toUIApplicant(app: ApiApplication): Applicant {
   return {
     name: app.applicant_name || "Candidate",
     role: app.job_title || "Unknown role",
-    match: app.match_score ?? 0,
+    match: app.match_score ?? null,
     status: app.status,
   };
 }

@@ -1,142 +1,132 @@
-import { useNavigate } from "react-router-dom";
-import { motion } from "framer-motion";
-import {
-  ArrowRight,
-  BrainCircuit,
-  Code2,
-  Cpu,
-  Users,
-  Video,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { BrainCircuit, BriefcaseBusiness, ClipboardList, Code2, TrendingDown, TrendingUp, Users, Video, type LucideIcon } from "lucide-react";
+import { ButtonLink, Notice, PageHeader, Panel, PanelHeader, Placeholder, Progress } from "../../components/system";
+import { button } from "../../components/system/styles";
+import { api } from "../../lib/api";
+import { cn } from "@/lib/utils";
+import { fromCoding, fromInterview, fromTest, NAME, nextStep, PAGE, scoreText, type Attempt, type Key, type Meeting } from "./practice/data";
 
-interface PracticeOption {
-  key: string;
-  title: string;
-  description: string;
-  route: string;
-  icon: typeof BrainCircuit;
-  gradient: string;
-  iconColor: string;
-  glow: string;
+interface Config { question_count: number; time_limit_minutes: number; allowed_question_counts?: number[] }
+interface Loaded { attempts: Attempt[]; meetings: Meeting[]; applied: boolean | null; config: Partial<Record<Key, Config>>; failed: Key[] }
+
+const icons: Record<Key, LucideIcon> = { aptitude: BrainCircuit, technical: ClipboardList, job: BriefcaseBusiness, coding: Code2, hr: Users, interview: Video };
+const about: Record<Key, string> = {
+  aptitude: "Quantitative, logical and verbal reasoning.",
+  technical: "Python, Java, C and C++, databases, operating systems, networks, algorithms and web.",
+  job: "Multiple choice questions made from a job you applied to.",
+  coding: "Programming problems for a job you applied to. Your code runs against hidden test cases.",
+  hr: "Choose sections such as About you, Your resume or Teamwork.",
+  interview: "Choose the skills to talk about, such as Python or SQL.",
+};
+const groups: { title: string; text: string; keys: Key[] }[] = [
+  { title: "Tests", text: "Scored as soon as you finish, by topic or problem.", keys: ["aptitude", "technical", "job", "coding"] },
+  { title: "Interviews", text: "Answer aloud on camera, then read what went well and what to improve.", keys: ["hr", "interview"] },
+];
+const SHOWN = 6;
+
+const day = (d: Date | null) => d?.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) ?? "";
+const share = (a: Attempt) => Math.round(a.score! / a.of * 100);
+
+/** Loads one list. A list that fails is named on the page and never counts as empty. */
+async function load(): Promise<Loaded> {
+  const failed: Key[] = [];
+  const get = <T,>(path: string, ...keys: Key[]) => api.get<T>(path).catch((): null => { failed.push(...keys); return null; });
+  const [tests, jobs, coding, video, spoken, meetings, applications, aptitude, technical] = await Promise.all([
+    get<Parameters<typeof fromTest>[0][]>("/aptitude-tests", "aptitude", "technical"),
+    get<Parameters<typeof fromTest>[0][]>("/mcq-assessments", "job"),
+    get<Parameters<typeof fromCoding>[0][]>("/coding-tests", "coding"),
+    get<Parameters<typeof fromInterview>[0][]>("/video-interviews", "hr", "interview"),
+    get<Parameters<typeof fromInterview>[0][]>("/mock-interviews"),
+    get<Meeting[]>("/hiring/me/interviews"),
+    get<unknown[]>("/applications"),
+    get<Config>("/aptitude-tests/config?practice_type=aptitude"),
+    get<Config>("/aptitude-tests/config?practice_type=technical"),
+  ]);
+  const attempts = [
+    ...(tests ?? []).map(t => fromTest(t, t.practice_type === "technical" ? "technical" : "aptitude")),
+    ...(jobs ?? []).map(t => fromTest(t, "job")), ...(coding ?? []).map(fromCoding),
+    ...(video ?? []).map(t => fromInterview(t)), ...(spoken ?? []).filter(t => t.status === "completed").map(t => fromInterview(t, true)),
+  ].sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
+  return { attempts, meetings: meetings ?? [], applied: applications && applications.length > 0, config: { ...(aptitude && { aptitude }), ...(technical && { technical }) }, failed };
 }
 
-const options: PracticeOption[] = [
-  {
-    key: "aptitude",
-    title: "Aptitude",
-    description:
-      "Quantitative, logical and verbal reasoning tests to sharpen your problem-solving speed.",
-    route: "/dashboard/aptitude-test",
-    icon: BrainCircuit,
-    gradient: "from-violet-600/20 to-blue-600/10",
-    iconColor: "text-violet-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(139,92,246,0.25)] group-hover:ring-violet-500/30",
-  },
-  {
-    key: "dsa",
-    title: "DSA / Coding",
-    description:
-      "Solve data structures and algorithms problems with real coding tests and instant feedback.",
-    route: "/dashboard/coding-test",
-    icon: Code2,
-    gradient: "from-blue-600/20 to-cyan-500/10",
-    iconColor: "text-cyan-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(59,130,246,0.25)] group-hover:ring-blue-400/30",
-  },
-  {
-    key: "technical",
-    title: "Technical Round",
-    description:
-      "AI-generated technical mock interview questions, tailored to your target role.",
-    route: "/dashboard/mock-interview",
-    icon: Cpu,
-    gradient: "from-emerald-600/20 to-teal-500/10",
-    iconColor: "text-emerald-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(16,185,129,0.25)] group-hover:ring-emerald-400/30",
-  },
-  {
-    key: "hr",
-    title: "HR Interview",
-    description:
-      "Practice behavioral and HR-style questions to build confidence for the people round.",
-    route: "/dashboard/video-interview?type=hr",
-    icon: Users,
-    gradient: "from-amber-600/20 to-orange-500/10",
-    iconColor: "text-amber-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(245,158,11,0.25)] group-hover:ring-amber-400/30",
-  },
-  {
-    key: "video",
-    title: "Technical Video Interview",
-    description:
-      "Record camera-based technical interviews and receive an AI evaluation of your answers.",
-    route: "/dashboard/video-interview",
-    icon: Video,
-    gradient: "from-rose-600/20 to-pink-500/10",
-    iconColor: "text-rose-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(244,63,94,0.25)] group-hover:ring-rose-400/30",
-  },
-];
+function facts(key: Key, config?: Config): string {
+  if (key === "coding") return "15 minutes per problem · Python, Java or C++";
+  if (key === "hr" || key === "interview") return "Up to 3 minutes per answer · Camera and microphone";
+  if (!config) return "";
+  const counts = config.allowed_question_counts;
+  return `${counts?.length ? `${counts[0]} to ${counts[counts.length - 1]}` : config.question_count} questions · Up to ${config.time_limit_minutes} minutes`;
+}
+
+/** The last result of one kind, and how it compares with the one before. */
+function Last({ mine }: { mine: Attempt[] }) {
+  const scored = mine.filter(a => a.done && a.score !== null), [last, before] = scored;
+  if (!last) return <p className="text-sm text-faint">Not tried yet</p>;
+  const change = before ? last.score! - before.score! : 0, Icon = change > 0 ? TrendingUp : TrendingDown;
+  const best = scored.reduce((a, b) => b.score! > a.score! ? b : a);
+  return <div className="space-y-1.5">
+    <p className="flex flex-wrap items-baseline gap-x-2 text-sm"><span className="font-semibold tabular-nums">{scoreText(last)}</span>
+      {change !== 0 && <span className={cn("inline-flex items-center gap-1 text-xs", change > 0 ? "text-good" : "text-bad")}><Icon size={13} aria-hidden />{Math.abs(change)} {change > 0 ? "higher" : "lower"} than before</span>}</p>
+    <Progress value={share(last)} label={`Last result, ${NAME[last.key]}`} />
+    <p className="text-xs text-faint">{scored.length === 1 ? "Last result" : `Last of ${scored.length} results · best ${scoreText(best)}`}</p>
+  </div>;
+}
 
 export default function MockPractice() {
-  const navigate = useNavigate();
+  const [data, setData] = useState<Loaded | null>(null);
+  const [all, setAll] = useState(false);
+  const reload = useCallback(() => { setData(null); void load().then(setData); }, []);
+  useEffect(() => {
+    let left = false;
+    void load().then(d => { if (!left) setData(d); });
+    return () => { left = true; };
+  }, []);
 
-  return (
-    <div className="space-y-10">
-      {/* ================= HEADER ================= */}
-      <div>
-        <h1 className="text-4xl font-bold">Mock Practice</h1>
-        <p className="text-white/50 mt-2 max-w-xl">
-          Practice mock tests and interviews in your own time to get ready for
-          real assessments.
-        </p>
-      </div>
+  const step = useMemo(() => data && nextStep(data.attempts, data.meetings, !!data.applied, new Date()), [data]);
+  const done = data?.attempts.filter(a => a.done) ?? [];
 
-      {/* ================= PRACTICE OPTIONS ================= */}
-      <div className="grid md:grid-cols-2 gap-6">
-        {options.map((option, index) => {
-          const Icon = option.icon;
-          return (
-            <motion.button
-              key={option.key}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: index * 0.05 }}
-              onClick={() => navigate(option.route)}
-              className={`group text-left p-8 rounded-3xl
-                bg-gradient-to-br ${option.gradient}
-                border border-white/10 backdrop-blur-xl shadow-2xl
-                transition-all duration-300 ease-out cursor-pointer
-                hover:scale-105 hover:-translate-y-2 ${option.glow}`}
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div className="p-3 rounded-2xl bg-white/10 border border-white/10">
-                  <Icon size={28} className={option.iconColor} />
-                </div>
-                <ArrowRight
-                  size={20}
-                  className="text-white/30 group-hover:text-white/80 group-hover:translate-x-1 transition-all duration-200"
-                />
-              </div>
+  return <div className="max-w-5xl space-y-6" aria-busy={!data}>
+    <PageHeader title="Mock Practice" text="Practise tests and interviews in your own time." />
 
-              <h2 className="text-xl font-semibold text-white mt-6">
-                {option.title}
-              </h2>
-              <p className="text-white/50 text-sm mt-2 leading-relaxed">
-                {option.description}
-              </p>
+    {!data ? <Panel className="p-5"><p role="status" className="sr-only">Loading your practice</p><Placeholder className="h-14" /></Panel>
+      : data.failed.length ? <Notice tone="warn">Some results could not be loaded: {[...new Set(data.failed)].map(k => NAME[k]).join(", ")}. You can still practise. <button type="button" onClick={reload} className="rc-focus rounded font-medium underline underline-offset-4">Try again</button></Notice>
+      : step && <Panel aria-labelledby="next" className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 border-l-4 border-l-sun px-5 py-5">
+        <div className="min-w-0"><p className="text-xs font-medium text-faint">Next step</p>
+          <h2 id="next" className="mt-1 text-xl font-semibold tracking-[-0.015em]">{step.title}</h2>
+          <p className="mt-1 text-sm text-soft [overflow-wrap:anywhere]">{step.text}</p></div>
+        <Link to={step.link} aria-describedby="next" className={cn(button.primary, "max-sm:w-full")}>{step.action}</Link>
+      </Panel>}
 
-              <p className="text-sm font-semibold mt-4 group-hover:underline decoration-white/40 underline-offset-4">
-                <span
-                  className={`${option.iconColor} group-hover:text-white transition-colors`}
-                >
-                  Start practicing
-                </span>
-              </p>
-            </motion.button>
-          );
-        })}
-      </div>
-    </div>
-  );
+    {groups.map(g => <Panel key={g.title} aria-labelledby={g.title}>
+      <PanelHeader id={g.title} title={g.title} />
+      <p className="px-5 text-sm text-soft">{g.text}</p>
+      <ul className="mt-3 divide-y divide-line border-t border-line">{g.keys.map(key => {
+        const Icon = icons[key], mine = data?.attempts.filter(a => a.key === key) ?? [], now = new Date();
+        const open = mine.find(a => !a.done && (!a.ends || a.ends > now)), info = facts(key, data?.config[key]);
+        const locked = data?.applied === false && !mine.length && (key === "job" || key === "coding");
+        return <li key={key} className="grid items-center gap-x-6 gap-y-3 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_200px_128px]">
+          <div className="flex min-w-0 gap-3.5"><Icon size={20} aria-hidden className="mt-0.5 shrink-0 text-brand-ink" />
+            <div className="min-w-0"><h3 className="text-[15px] font-medium tracking-normal">{NAME[key]}</h3>
+              <p className="mt-0.5 text-sm text-soft">{about[key]}</p>
+              {info && <p className="mt-1 text-xs text-faint">{info}</p>}</div></div>
+          <div className="max-lg:order-3 max-lg:pl-[34px] sm:max-lg:col-span-2">{!data ? <Placeholder className="h-9" /> : data.failed.includes(key) ? <p className="text-sm text-faint">Results not loaded</p> : locked ? <p className="text-sm text-faint">Apply to a job first</p> : <Last mine={mine} />}</div>
+          {locked ? <ButtonLink to="/dashboard/jobs" className="max-sm:ml-[34px] max-sm:justify-self-start">Browse Jobs</ButtonLink>
+            : <ButtonLink to={PAGE[key]} aria-label={`${open ? "Continue" : "Start"}: ${NAME[key]}`} className="max-sm:order-4 max-sm:ml-[34px] max-sm:justify-self-start">{open ? "Continue" : "Start"}</ButtonLink>}
+        </li>;
+      })}</ul>
+    </Panel>)}
+
+    {done.length > 0 && <Panel aria-labelledby="results">
+      <PanelHeader id="results" title="Your results" />
+      <ul className="mt-2 divide-y divide-line border-t border-line">{done.slice(0, all ? undefined : SHOWN).map(a => <li key={a.link}>
+        <Link to={a.link} className="rc-focus flex items-center gap-4 px-5 py-3 transition-colors hover:bg-sunken">
+          <span className="min-w-0 flex-1"><span className="block text-sm font-medium">{NAME[a.key]}</span>
+            <span className="mt-0.5 block text-sm text-soft [overflow-wrap:anywhere]">{a.about}</span></span>
+          <span className="shrink-0 text-right"><span className="block text-sm font-semibold tabular-nums">{a.score === null ? "No score" : scoreText(a)}</span>
+            <span className="mt-0.5 block text-xs text-faint">{day(a.at)}</span></span>
+        </Link></li>)}</ul>
+      {done.length > SHOWN && <div className="border-t border-line px-5 py-3"><button type="button" aria-expanded={all} onClick={() => setAll(!all)} className={button.text}>{all ? "Show fewer" : `Show all ${done.length} results`}</button></div>}
+    </Panel>}
+  </div>;
 }

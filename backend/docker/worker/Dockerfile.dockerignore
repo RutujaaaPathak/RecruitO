@@ -1,0 +1,8 @@
+# Nothing enters the image unless it is named here. Secrets, uploads and backups stay outside.
+*
+!app
+!requirements-worker.txt
+!docker/api/constraints.txt
+**/__pycache__
+**/*.pyc
+**/.env*

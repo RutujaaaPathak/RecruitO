@@ -1,0 +1,173 @@
+# RecruitO on one server: website, API, code sandboxes, database and Redis. See DEPLOYMENT.md in the project folder.
+#
+#   docker compose --profile build build      builds every image, also the sandbox
+#   docker compose up -d --wait               starts everything, and migrates the database first
+#
+# Only the web server has open ports (80 and 443). The database, Redis and the API are reachable inside only.
+name: recruito
+
+x-common: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "5"}}
+
+x-api: &api
+  image: recruito-api:latest
+  env_file: ["${SETTINGS_FILE:-.env}"]
+  environment: &api-environment
+    RECRUITO_ENV: production
+    DATABASE_URL: "postgresql://recruito:${POSTGRES_PASSWORD:?Fill in infra/production/.env}@db:5432/recruito"
+    RECRUITO_DATABASE_HOSTS: db
+    REDIS_URL: "redis://:${REDIS_PASSWORD:?Fill in infra/production/.env}@redis:6379/0"
+    RECRUITO_EXECUTION: distributed
+    CODE_RUNNER_URL: http://runner:8100
+    CODE_RUNNER_TOKEN: "${CODE_RUNNER_TOKEN:?Fill in infra/production/.env}"
+    CORS_ORIGINS: "https://${DOMAIN:?Fill in infra/production/.env}"
+    RECRUITO_LOG: json
+    BYPASS_EMAIL_OTP: "false"
+    RATE_LIMIT_ENABLED: "true"
+
+services:
+  web:
+    <<: *common
+    image: recruito-web:latest
+    build: {context: ../.., dockerfile: infra/production/web.Dockerfile}
+    environment: {SITE_ADDRESS: "${SITE_ADDRESS:-${DOMAIN}}"}
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
+    networks: [front]
+    volumes: ["certificates:/data", "caddy:/config"]
+    depends_on: {api: {condition: service_healthy}}
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck: {test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"], interval: 15s, timeout: 3s, retries: 5}
+    mem_limit: 256m
+
+  api:
+    <<: [*common, *api]
+    build: {context: ../../backend, dockerfile: docker/api/Dockerfile}
+    networks: [front, back, sandbox]
+    volumes: ["resumes:/srv/app/uploads", "reports:/data"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    cap_drop: [ALL]
+    stop_grace_period: 40s
+    mem_limit: ${API_MEMORY:-3g}
+    pids_limit: 512
+
+  # Runs before the API on every start. It brings the database up to date and creates the first administrator.
+  migrate:
+    <<: *api
+    networks: [back]
+    command: ["sh", "-c", "python -m alembic upgrade head && python -m app.seed_admin"]
+    healthcheck: {disable: true}
+    depends_on: {db: {condition: service_healthy}}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  worker:
+    <<: *common
+    image: recruito-worker:latest
+    build: {context: ../../backend, dockerfile: docker/worker/Dockerfile}
+    networks: [back]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    read_only: true
+    group_add: ["${DOCKER_GID:-0}"]
+    environment:
+      DATABASE_URL: "postgresql://recruito:${POSTGRES_PASSWORD}@db:5432/recruito"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379/0"
+      RECRUITO_EXECUTION: distributed
+      RECRUITO_CLASSES: official,practice
+      RECRUITO_ALIVE_FILE: /tmp/alive
+      RECRUITO_LOG: json
+      WORKER_SLOTS: "${WORKER_SLOTS:-2}"
+      CODE_RUNNER_AUTO_BUILD: "0"
+      CODE_RUNNER_IMAGE: recruito-code-runner:latest
+      CODE_RUNNER_VOLUME: "${COMPOSE_PROJECT_NAME}-exchange"
+      CODE_RUNNER_GROUP: "${COMPOSE_PROJECT_NAME}"
+    volumes:
+      # Trusted worker only. Candidate code runs in separate sandboxes without the socket, network or secrets.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - exchange:/exchange
+    tmpfs: ["/tmp:size=32m"]
+    cap_drop: [ALL]
+    stop_grace_period: 120s
+    mem_limit: 384m
+    pids_limit: 256
+
+  # Code that needs an answer at once: the check before a timed test, generated questions, learning practice.
+  # The API asks here, so that the part which faces the internet never holds the Docker socket.
+  runner:
+    <<: *common
+    image: recruito-worker:latest
+    networks: [sandbox]
+    read_only: true
+    group_add: ["${DOCKER_GID:-0}"]
+    command: ["uvicorn", "app.execution.runner:app", "--host", "0.0.0.0", "--port", "8100", "--log-level", "warning", "--timeout-keep-alive", "130"]
+    environment:
+      CODE_RUNNER_TOKEN: "${CODE_RUNNER_TOKEN}"
+      WORKER_SLOTS: "${WORKER_SLOTS:-2}"
+      CODE_RUNNER_AUTO_BUILD: "0"
+      CODE_RUNNER_IMAGE: recruito-code-runner:latest
+      CODE_RUNNER_VOLUME: "${COMPOSE_PROJECT_NAME}-exchange"
+      CODE_RUNNER_GROUP: "${COMPOSE_PROJECT_NAME}-runner"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - exchange:/exchange
+    tmpfs: ["/tmp:size=32m"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8100/ready',headers={'Authorization':'Bearer '+os.environ['CODE_RUNNER_TOKEN']}),timeout=20)"]
+      interval: 60s
+      timeout: 25s
+      start_period: 30s
+      start_interval: 3s
+      retries: 3
+    mem_limit: 256m
+    pids_limit: 256
+
+  db:
+    <<: *common
+    image: pgvector/pgvector:pg17
+    networks: [back]
+    environment: {POSTGRES_USER: recruito, POSTGRES_DB: recruito, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"}
+    volumes: ["database:/var/lib/postgresql/data"]
+    shm_size: 256m
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U recruito -d recruito -h 127.0.0.1"], interval: 5s, timeout: 3s, retries: 20}
+    stop_grace_period: 60s
+    mem_limit: ${DATABASE_MEMORY:-1g}
+
+  redis:
+    <<: *common
+    image: redis:7.4-alpine
+    networks: [back]
+    user: "999:1000"
+    read_only: true
+    environment: {REDIS_PASSWORD: "${REDIS_PASSWORD}"}
+    # Nothing here must survive: work waits in PostgreSQL.
+    command: ["sh", "-c", "exec redis-server --save '' --appendonly no --maxmemory 96mb --maxmemory-policy volatile-lru --requirepass \"$$REDIS_PASSWORD\""]
+    tmpfs: ["/data:size=16m"]
+    cap_drop: [ALL]
+    healthcheck: {test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"], interval: 5s, timeout: 3s, retries: 10}
+    mem_limit: 160m
+
+  # Never started. It only lets `docker compose --profile build build` make the sandbox image for coding tests.
+  sandbox:
+    image: recruito-code-runner:latest
+    build: {context: ../../backend/docker/code-runner}
+    profiles: [build]
+
+networks:
+  front:
+  back:
+  sandbox:
+
+volumes:
+  database:
+  resumes:
+  reports:
+  certificates:
+  caddy:
+  exchange: {name: "${COMPOSE_PROJECT_NAME}-exchange"}

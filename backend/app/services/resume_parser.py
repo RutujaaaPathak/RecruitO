@@ -86,6 +86,13 @@ def normalize_skill(skill: str) -> str:
     return s
 
 
+# Only public vocabulary is precomputed. Never retain resumes or question text.
+_NORMALIZED_ALIASES = tuple(
+    (alias, _normalize(alias.replace("-", " ").replace(".", " ")))
+    for alias in _SKILL_ALIASES
+)
+
+
 def extract_skills_from_text(text: str) -> List[str]:
     """Return the list of known skills present in the given raw text.
 
@@ -96,45 +103,15 @@ def extract_skills_from_text(text: str) -> List[str]:
     norm = _normalize(text)
     if not norm:
         return []
-    # Tokenize on spaces; keep only meaningful tokens. This lets us verify each
-    # alias as a whole phrase within the normalized resume.
-    tokens = norm.split(" ")
+    # Normalization already collapses whitespace. Padding enforces token
+    # boundaries for both single terms and contiguous multi-word phrases.
+    padded = " " + norm + " "
     found: List[str] = []
-
-    def token_contains(alias_norm: str) -> bool:
-        if not alias_norm:
-            return False
-        parts = alias_norm.split(" ")
-        n = len(parts)
-        if n <= 1:
-            return parts[0] in tokens
-        # Multi-word phrases: look for the contiguous sequence of tokens.
-        for i in range(len(tokens) - n + 1):
-            if tokens[i : i + n] == parts:
-                return True
-        return False
-
-    for alias in _SKILL_ALIASES:
-        # Reduce hyphens/dots so "node-js", "node js", "nodejs" all collapse.
-        reduced = alias.replace("-", " ").replace(".", " ")
-        norm_alias = _normalize(reduced)
-        if not norm_alias:
+    for alias, phrase in _NORMALIZED_ALIASES:
+        if not phrase or f" {phrase} " not in padded or alias in found:
             continue
-        # Special-handle "c++"/"c#".
-        if alias in {"c++", "c#"}:
-            if alias == "c++" and any(t in ("c++", "c + +") for t in tokens):
-                found.append(alias)
-                continue
-            if alias == "c#" and "c#" in tokens:
-                found.append(alias)
-                continue
-        # Skip a single-word alias that is covered by a longer alias already
-        # matched (e.g. "node" after "node.js").
-        if _is_redundant(alias, norm_alias, found):
-            continue
-        if token_contains(norm_alias):
-            if alias not in found:
-                found.append(alias)
+        if alias in {"c++", "c#"} or not _is_redundant(alias, phrase, found):
+            found.append(alias)
     return found
 
 
@@ -243,52 +220,17 @@ def _extract_docx(data: bytes) -> str:
 # Match score
 # ---------------------------------------------------------------------------
 
-def compute_match_score(resume_text: str, job_skills: list, job_description: str | None = None) -> int:
-    """Compute a transparent 0-100 rule-based ATS match score.
+def compute_match_score(resume_text: str, job_skills: list, job_description: str | None = None) -> int | None:
+    """The ATS score, 0-100: the weighted share of the job's skills that the resume names.
 
-    Scoring (fixed weights, fully explainable):
-      - Skill matches against the job's required-skill list carry 70% of the weight.
-      - Keyword matches against the full job description carry the remaining 30%.
-
-    Returns an integer 0-100; 0 when there is no resume text.
+    The formula, spellings and weights are in match_score. Returns 0 without resume text
+    and None when the job asks for no recognizable skill, because nothing was compared.
     """
+    from app.services import match_score
+
     if not resume_text or not resume_text.strip():
         return 0
-
-    resume_norm = _normalize(resume_text)
-    resume_skills = extract_skills_from_text(resume_text)
-
-    skills = list(job_skills or [])
-    skills_norm = [_normalize(s) for s in skills]
-    skills_norm = [s for s in skills_norm if s]
-
-    description_norm = _normalize(job_description or "")
-    description_tokens = [t for t in description_norm.split(" ") if len(t) >= 2]
-
-    # --- Skill component (70%) -------------------------------------------------
-    if skills_norm:
-        matched_skills = [s for s in skills_norm if _contains(resume_norm, s)]
-        skill_ratio = len(matched_skills) / len(skills_norm)
-    else:
-        # No explicit required skills: reward known skills found in the resume
-        # that also appear as keywords in the description, capped at 70%.
-        present = [s for s in resume_skills if _contains(resume_norm, s)]
-        in_desc = [
-            s for s in present
-            if _contains(description_norm, s) or any(_contains(s, t) for t in description_tokens)
-        ]
-        skill_ratio = min(len(in_desc) * 0.12, 1.0)
-    skill_component = skill_ratio * 70
-
-    # --- Keyword component (30%) ------------------------------------------------
-    if description_tokens:
-        matched_tokens = [t for t in description_tokens if _contains(resume_norm, t)]
-        keyword_component = (len(matched_tokens) / len(description_tokens)) * 30
-    else:
-        keyword_component = 0.0
-
-    score = skill_component + keyword_component
-    return max(0, min(100, int(round(score))))
+    return match_score.report(resume_text, job_skills, job_description)["score"]
 
 
 def _contains(norm_resume: str, skill: str):

@@ -1,4 +1,5 @@
 import os
+from email_validator import EmailNotValidError, validate_email
 # pyrefly: ignore [missing-import]
 from sqlalchemy.exc import IntegrityError
 from app.database import SessionLocal
@@ -18,6 +19,11 @@ def seed_admin():
     if not admin_email or not admin_password:
         print("[WARN] ADMIN_EMAIL and ADMIN_PASSWORD must be set in the environment.")
         return
+    try:
+        validate_email(admin_email, check_deliverability=False)
+    except EmailNotValidError as e:
+        # Such an account could never sign in, and the page with all users could not show it.
+        raise SystemExit(f"[ERROR] ADMIN_EMAIL is not a valid email address: {e}")
     db = SessionLocal()
     try:
         existing = db.query(models.User).filter(models.User.email == admin_email).first()

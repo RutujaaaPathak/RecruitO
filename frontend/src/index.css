@@ -1,8 +1,14 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist/wght.css";
+@import "@fontsource-variable/bricolage-grotesque/wght.css";
+@import "./styles/system.css";
+@import "./styles/landscape.css";
 
 @custom-variant dark (&:is(.dark *));
+/* Candidate pages only. For parts that company pages use too; must stay after `dark` to win over it. */
+@custom-variant rc (.rc-app &);
 
 @theme {
   --color-bg: 255 255 255;

@@ -1,10 +1,11 @@
 # pyrefly: ignore [missing-import]
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import UploadFile, APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.deps import get_db
+from app.services import voice_interview
 from app.auth import RoleChecker
 from app import models, schemas
 from app.services.mock_interview import (
@@ -13,10 +14,8 @@ from app.services.mock_interview import (
     apply_report,
     build_qa_pairs,
     build_question_row,
-    category_for_index,
-    evaluate_answer,
-    generate_question,
-    generate_report,
+    round_questions,
+    round_report,
     max_questions,
     resolve_interview_context,
 )
@@ -86,6 +85,7 @@ def _question_out(q: models.MockInterviewQuestion) -> schemas.MockInterviewQuest
 
 def _evaluation_out(q: models.MockInterviewQuestion) -> schemas.EvaluationOut:
     return schemas.EvaluationOut(
+        expected_answer=(getattr(q, "evaluation", None) or {}).get("expected_answer") if q.answer_text else None,
         score=q.score if q.score is not None else 0,
         correctness=q.correctness or "",
         strengths=q.strengths or [],
@@ -139,6 +139,11 @@ def _job_label(interview: models.MockInterview) -> tuple:
     )
 
 
+def _round_type(interview):
+    # Earlier text sessions were always technical.
+    return (interview.skill_gap or {}).get("interview_type", "technical")
+
+
 def _detail(
     interview: models.MockInterview,
 ) -> schemas.MockInterviewDetailOut:
@@ -149,6 +154,7 @@ def _detail(
     skill_gap = interview.skill_gap or {}
 
     return schemas.MockInterviewDetailOut(
+        interview_type=_round_type(interview),
         id=interview.id,
         application_id=interview.application_id,
         user_id=interview.user_id,
@@ -156,7 +162,7 @@ def _detail(
         company_name=company_name,
         status=interview.status,
         max_questions=interview.max_questions,
-        current_question=_question_out(current) if current else None,
+        current_question=_question_out(current) if current and interview.status == models.MockInterviewStatusEnum.in_progress else None,
         answered=[_answered_out(q) for q in answered],
         matched_skills=skill_gap.get("matched", []),
         missing_skills=skill_gap.get("missing", []),
@@ -185,19 +191,8 @@ def start_mock_interview(
     job + RAG chunks + skill-gap snapshot) and generates the first question."""
     application = _owned_application(db, current_user, payload.application_id)
 
-    resume = (
-        db.query(models.Resume)
-        .filter(models.Resume.user_id == current_user.id)
-        .order_by(models.Resume.uploaded_at.desc())
-        .first()
-    )
-    if resume is None or not (resume.parsed_text or "").strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Upload a resume before starting a mock interview",
-        )
-
-    existing = (
+    db.refresh(application, with_for_update=True)
+    in_progress = (
         db.query(models.MockInterview)
         .filter(
             models.MockInterview.application_id == application.id,
@@ -205,8 +200,9 @@ def start_mock_interview(
             models.MockInterview.status
             == models.MockInterviewStatusEnum.in_progress,
         )
-        .first()
+        .all()
     )
+    existing = next((i for i in in_progress if _round_type(i) == payload.interview_type), None)
     if existing is not None:
         raise HTTPException(
             status_code=409,
@@ -216,18 +212,17 @@ def start_mock_interview(
             ),
         )
 
-    ctx = resolve_interview_context(db, current_user, application)
+    ctx = resolve_interview_context(db, current_user, application, local_only=True)
     total = max_questions()
     sources = _snapshot_sources(ctx)
-    first_category = category_for_index(0)
-    question_result = generate_question(ctx, first_category, 0, total)
+    questions = round_questions(ctx, payload.interview_type, total)
 
     interview = models.MockInterview(
         user_id=current_user.id,
         application_id=application.id,
         status=models.MockInterviewStatusEnum.in_progress,
         max_questions=total,
-        skill_gap={"matched": ctx.matched_skills, "missing": ctx.missing_skills},
+        skill_gap={"interview_type": payload.interview_type, "matched": ctx.matched_skills, "missing": ctx.missing_skills},
         sources=sources,
         model_used=ctx.model_used,
         used_fallback=ctx.used_fallback,
@@ -235,14 +230,8 @@ def start_mock_interview(
     db.add(interview)
     db.flush()
 
-    question = build_question_row(
-        interview.id,
-        0,
-        first_category,
-        question_result,
-        sources,
-    )
-    db.add(question)
+    for index, (category, result) in enumerate(questions):
+        db.add(build_question_row(interview.id, index, category, result, sources))
     db.commit()
     db.refresh(interview)
     return _detail(interview)
@@ -251,6 +240,18 @@ def start_mock_interview(
 # ---------------------------------------------------------------------------
 # Answer the current question
 # ---------------------------------------------------------------------------
+
+@router.post("/{interview_id}/questions/{question_id}/transcribe")
+def transcribe_answer(
+    interview_id: int, question_id: int, audio: UploadFile, preview: bool = False,
+    current_user: models.User = Depends(candidate_only), db: Session = Depends(get_db),
+):
+    interview = _owned_interview(db, current_user, interview_id)
+    if interview.status != models.MockInterviewStatusEnum.in_progress:
+        raise HTTPException(409, "This interview is complete.")
+    question = next((q for q in interview.questions if q.answer_text is None), None)
+    return voice_interview.transcribe(current_user, interview, question, question_id, audio, preview)
+
 
 @router.post(
     "/{interview_id}/answer",
@@ -263,9 +264,11 @@ def answer_mock_interview_question(
     db: Session = Depends(get_db),
 ):
     """Answer the current question. Evaluates the answer, persists the
-    evaluation, then either generates the next (adaptive) question or, after
+    evaluation, then either returns the next stored question or, after
     the final question, generates the report and completes the interview."""
     interview = _owned_interview(db, current_user, interview_id)
+    db.refresh(interview, with_for_update=True)
+    kind = _round_type(interview)
     if interview.status != models.MockInterviewStatusEnum.in_progress:
         raise HTTPException(
             status_code=400, detail="This interview is not in progress"
@@ -280,43 +283,35 @@ def answer_mock_interview_question(
             status_code=400, detail="There are no pending questions for this interview"
         )
 
+    if payload.question_id is not None and payload.question_id != question.id:
+        raise HTTPException(409, "This question was already answered. Reload to resume.")
+    answer = payload.answer_text.strip()
+    if not answer:
+        raise HTTPException(422, "Record your answer before submitting.")
     application = _owned_application(db, current_user, interview.application_id)
-    ctx = resolve_interview_context(db, current_user, application)
-
-    evaluation = evaluate_answer(
-        ctx, question.question_text, question.category, payload.answer_text
-    )
-    apply_evaluation(question, payload.answer_text, evaluation)
-
-    answered_count = sum(
-        1 for q in (interview.questions or []) if q.answer_text is not None
-    )
+    ctx = resolve_interview_context(db, current_user, application, local_only=True)
+    masked = voice_interview.verified_text(current_user, interview, question, payload)
+    following = next((q for q in interview.questions if q.question_index == question.question_index + 1), None)
+    apply_evaluation(question, answer, voice_interview.evaluate(ctx, question, answer, masked, kind, following))
 
     next_question = None
     report = None
-    if answered_count < interview.max_questions:
-        next_index = question.question_index + 1
-        category = category_for_index(next_index)
-        question_result = generate_question(
-            ctx,
-            category,
-            next_index,
-            interview.max_questions,
-            previous_answer=payload.answer_text,
-        )
-        row = build_question_row(
-            interview.id,
-            next_index,
-            category,
-            question_result,
-            _snapshot_sources(ctx),
-        )
-        db.add(row)
-        db.flush()
+    next_index = question.question_index + 1
+    if next_index < interview.max_questions:
+        row = next((q for q in interview.questions if q.question_index == next_index), None)
+        if row is None:
+            # Resume older, one-question-at-a-time sessions without replacing their history.
+            plan = round_questions(ctx, kind, interview.max_questions)
+            for index in range(next_index, interview.max_questions):
+                category, result = plan[index]
+                db.add(build_question_row(interview.id, index, category, result, _snapshot_sources(ctx)))
+            db.flush()
+            db.expire(interview, ["questions"])
+            row = next(q for q in interview.questions if q.question_index == next_index)
         next_question = _question_out(row)
     else:
         qa_pairs = build_qa_pairs(list(interview.questions or []))
-        report_dict = generate_report(ctx, qa_pairs)
+        report_dict = round_report(ctx, qa_pairs, _round_type(interview))
         apply_report(
             interview, report_dict, completed_at=datetime.utcnow()
         )
@@ -348,6 +343,7 @@ def end_mock_interview(
     already completed the stored report is returned unchanged."""
     interview = _owned_interview(db, current_user, interview_id)
 
+    db.refresh(interview, with_for_update=True)
     if interview.status == models.MockInterviewStatusEnum.completed:
         existing_report = _report_out(interview)
         if existing_report is not None:
@@ -357,10 +353,10 @@ def end_mock_interview(
         )
 
     application = _owned_application(db, current_user, interview.application_id)
-    ctx = resolve_interview_context(db, current_user, application)
+    ctx = resolve_interview_context(db, current_user, application, local_only=True)
     qa_pairs = build_qa_pairs(list(interview.questions or []))
 
-    report_dict = generate_report(ctx, qa_pairs)
+    report_dict = round_report(ctx, qa_pairs, _round_type(interview))
     apply_report(interview, report_dict, completed_at=datetime.utcnow())
     interview.status = models.MockInterviewStatusEnum.completed
 
@@ -397,6 +393,7 @@ def list_mock_interviews(
         job_title, company_name = _job_label(session)
         result.append(
             schemas.MockInterviewListOut(
+                interview_type=_round_type(session),
                 id=session.id,
                 application_id=session.application_id,
                 job_title=job_title,

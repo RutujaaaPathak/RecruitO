@@ -179,6 +179,9 @@ class _FakeDb:
         if obj in self.rows:
             self.rows.remove(obj)
 
+    def refresh(self, user, **kwargs):
+        pass
+
     def commit(self):
         self.commits += 1
 

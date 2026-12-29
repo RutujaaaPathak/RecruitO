@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Search, Trash2, UserPlus, X } from "lucide-react";
+import { Search, Trash2, UserPlus  } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatDateTime } from "../../lib/assessments";
 import {
@@ -10,6 +10,9 @@ import {
   listAssignments,
   removeAssignment,
 } from "../../lib/assignments";
+import { Notice } from "../../components/system";
+import { ConfirmDelete, Modal } from "../../components/system/Modal";
+import { badge, button, field, heading,  table } from "../../components/system/styles";
 
 interface ApplicationOut {
   id: number;
@@ -56,20 +59,9 @@ function buildCandidatePool(applications: ApplicationOut[]): CandidateOption[] {
   return [...byUser.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const inputClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const inputClass = field;
 
-const iconButtonClass = `
-  p-2 rounded-lg transition
-  text-gray-500 hover:text-gray-900 hover:bg-gray-100
-  dark:text-gray-400 dark:hover:text-white dark:hover:bg-gray-800
-  disabled:opacity-40 disabled:cursor-not-allowed
-`;
+const iconButtonClass = button.icon;
 
 export default function AssignedCandidates({
   assessmentId,
@@ -318,26 +310,16 @@ export default function AssignedCandidates({
 
   return (
     <div
-      className="
-        bg-white dark:bg-gray-900
-        border border-gray-200 dark:border-gray-800
-        rounded-2xl overflow-hidden shadow-sm
-      "
+      className="bg-surface border border-line rounded-xl overflow-hidden shadow-panel"
     >
-      <div className="flex items-center justify-between p-6">
-        <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
+        <h3 className={heading}>
           Assigned Candidates
         </h3>
 
         <button
           onClick={openAssignModal}
-          className="
-            flex items-center gap-2
-            bg-indigo-600 hover:bg-indigo-700
-            text-white px-4 py-2 rounded-lg
-            text-sm font-medium transition
-            disabled:opacity-60
-          "
+          className={button.primary}
         >
           <UserPlus size={16} />
           Assign Candidates
@@ -345,65 +327,33 @@ export default function AssignedCandidates({
       </div>
 
       {error && (
-        <div
-          className="
-            flex items-center justify-between gap-3
-            mx-6 mb-5 p-4 rounded-xl text-sm
-            bg-red-500/10 border border-red-500/20
-            text-red-600 dark:text-red-400
-          "
-        >
-          <span>{error}</span>
-          <button onClick={() => setError(null)} aria-label="Dismiss error">
-            <X size={16} />
-          </button>
-        </div>
+        <Notice tone="bad" onDismiss={() => setError(null)} dismissLabel="Dismiss error" className="mx-5 mb-4">{error}</Notice>
       )}
 
       {success && (
-        <div
-          className="
-            flex items-center justify-between gap-3
-            mx-6 mb-5 p-4 rounded-xl text-sm
-            bg-green-500/10 border border-green-500/20
-            text-green-600 dark:text-green-400
-          "
-        >
-          <span>{success}</span>
-          <button
-            onClick={() => setSuccess(null)}
-            aria-label="Dismiss message"
-          >
-            <X size={16} />
-          </button>
-        </div>
+        <Notice tone="good" onDismiss={() => setSuccess(null)} dismissLabel="Dismiss message" className="mx-5 mb-4">{success}</Notice>
       )}
 
       {loading ? (
-        <p className="px-6 pb-6 text-gray-500 dark:text-gray-400 text-sm">
+        <p className="px-5 pb-5 text-soft text-sm">
           Loading assigned candidates...
         </p>
       ) : assignments.length === 0 ? (
-        <p className="px-6 pb-6 text-gray-500 dark:text-gray-400 text-sm">
+        <p className="px-5 pb-5 text-soft text-sm">
           No candidates are assigned to this assessment yet.
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-left">
-            <thead
-              className="
-                bg-gray-50 dark:bg-gray-800
-                text-gray-600 dark:text-gray-400
-                text-sm
-              "
+          <table className={table.root}>
+            <thead className={table.head}
             >
               <tr>
-                <th className="px-6 py-4">Candidate</th>
-                <th className="px-6 py-4">Status</th>
-                <th className="px-6 py-4">Assigned</th>
-                <th className="px-6 py-4">Started</th>
-                <th className="px-6 py-4">Submitted</th>
-                <th className="px-6 py-4">Action</th>
+                <th scope="col" className={table.th}>Candidate</th>
+                <th scope="col" className={table.th}>Status</th>
+                <th scope="col" className={table.th}>Assigned</th>
+                <th scope="col" className={table.th}>Started</th>
+                <th scope="col" className={table.th}>Submitted</th>
+                <th scope="col" className={table.th}>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -415,24 +365,20 @@ export default function AssignedCandidates({
                 return (
                   <tr
                     key={assignment.id}
-                    className="
-                      border-t border-gray-200 dark:border-gray-800
-                      hover:bg-gray-50 dark:hover:bg-gray-800/50
-                      transition
-                    "
+                    className={table.row}
                   >
-                    <td className="px-6 py-4">
-                      <p className="font-medium text-gray-900 dark:text-white">
+                    <td className={table.td}>
+                      <p className="font-medium text-ink">
                         {displayName}
                       </p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                      <p className="text-xs text-soft">
                         {assignment.candidate_email}
                       </p>
                     </td>
 
-                    <td className="px-6 py-4">
+                    <td className={table.td}>
                       <span
-                        className={`px-3 py-1 rounded-full text-sm font-medium ${assignmentStatusBadgeClass(
+                        className={`${badge} ${assignmentStatusBadgeClass(
                           assignment.status
                         )}`}
                       >
@@ -440,21 +386,21 @@ export default function AssignedCandidates({
                       </span>
                     </td>
 
-                    <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                    <td className={table.td + " whitespace-nowrap tabular-nums"}>
                       {formatDateTime(assignment.assigned_at)}
                     </td>
-                    <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                    <td className={table.td + " whitespace-nowrap tabular-nums"}>
                       {assignment.started_at
                         ? formatDateTime(assignment.started_at)
                         : "—"}
                     </td>
-                    <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                    <td className={table.td + " whitespace-nowrap tabular-nums"}>
                       {assignment.submitted_at
                         ? formatDateTime(assignment.submitted_at)
                         : "—"}
                     </td>
 
-                    <td className="px-6 py-4">
+                    <td className={table.td}>
                       <button
                         onClick={() => {
                           setRemoveError(null);
@@ -483,44 +429,22 @@ export default function AssignedCandidates({
       )}
 
       {showAssignModal && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-          <div
-            className="
-              bg-white dark:bg-gray-900
-              w-full max-w-2xl
-              rounded-2xl
-              border border-gray-200 dark:border-gray-800
-              shadow-xl flex flex-col
-              max-h-[90vh]
-            "
-          >
-            <div className="flex items-center justify-between p-6 pb-4">
-              <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                Assign Candidates
-              </h3>
-              <button
-                onClick={() => setShowAssignModal(false)}
-                aria-label="Close dialog"
-              >
-                <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-              </button>
-            </div>
-
+        <Modal title="Assign Candidates" size="lg" busy={assigning} onClose={() => setShowAssignModal(false)} footer={<>
+          <p className="mr-auto text-sm text-soft">{selectedIds.size} selected</p>
+          <button type="button" onClick={() => setShowAssignModal(false)} disabled={assigning} className={button.secondary}>Cancel</button>
+          <button type="button" onClick={handleAssign} disabled={assigning || selectedIds.size === 0} className={button.primary}>{assigning ? "Assigning..." : selectedIds.size > 0 ? `Assign (${selectedIds.size})` : "Assign"}</button>
+        </>}>
             {assignFormError && (
-              <p className="mx-6 mb-3 text-sm text-red-600 dark:text-red-400">
+              <p className="text-sm text-bad">
                 {assignFormError}
               </p>
             )}
 
-            <div className="px-6 flex flex-col md:flex-row gap-3">
+            <div className="flex flex-col md:flex-row gap-3">
               <div className="relative flex-1">
                 <Search
                   size={16}
-                  className="
-                    absolute left-3 top-1/2 -translate-y-1/2
-                    text-gray-400 dark:text-gray-500
-                    pointer-events-none
-                  "
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none"
                 />
                 <input
                   type="text"
@@ -545,31 +469,25 @@ export default function AssignedCandidates({
               </select>
             </div>
 
-            <div className="px-6 py-4 flex-1 min-h-0 overflow-y-auto">
+            <div className="min-h-0">
               {candidatesLoading ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400">
+                <p className="text-sm text-soft">
                   Loading candidates...
                 </p>
               ) : candidatesError ? (
                 <div className="text-sm">
-                  <p className="text-red-600 dark:text-red-400">
+                  <p className="text-bad">
                     {candidatesError}
                   </p>
                   <button
                     onClick={() => void reloadCandidates()}
-                    className="
-                      mt-3 px-4 py-2 rounded-lg
-                      border border-gray-300 dark:border-gray-700
-                      text-gray-600 dark:text-gray-400
-                      hover:bg-gray-50 dark:hover:bg-gray-800
-                      transition
-                    "
+                    className={button.secondary + " mt-3"}
                   >
                     Retry
                   </button>
                 </div>
               ) : availableCandidates.length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400">
+                <p className="text-sm text-soft">
                   {allCandidates.length === 0
                     ? "No candidates available to assign yet. Candidates appear once they apply to your jobs."
                     : "All matching candidates are already assigned to this assessment."}
@@ -577,22 +495,15 @@ export default function AssignedCandidates({
               ) : (
                 <div className="space-y-1">
                   <label
-                    className="
-                      flex items-center gap-3 px-3 py-2 rounded-lg
-                      hover:bg-gray-50 dark:hover:bg-gray-800/50
-                      cursor-pointer
-                    "
+                    className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-sunken/60 cursor-pointer"
                   >
                     <input
                       type="checkbox"
                       checked={allVisibleSelected}
                       onChange={toggleAllVisible}
-                      className="
-                        h-4 w-4 rounded border-gray-300 dark:border-gray-600
-                        text-indigo-600 focus:ring-indigo-500
-                      "
+                      className="h-4 w-4 shrink-0 accent-brand"
                     />
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    <span className="text-sm font-medium text-ink">
                       Select all {availableCandidates.length} available
                     </span>
                   </label>
@@ -600,31 +511,23 @@ export default function AssignedCandidates({
                   {availableCandidates.map((candidate) => (
                     <label
                       key={candidate.user_id}
-                      className="
-                        flex items-start gap-3 px-3 py-2 rounded-lg
-                        hover:bg-gray-50 dark:hover:bg-gray-800/50
-                        cursor-pointer
-                      "
+                      className="flex items-start gap-3 px-3 py-2 rounded-lg hover:bg-sunken/60 cursor-pointer"
                     >
                       <input
                         type="checkbox"
                         checked={selectedIds.has(candidate.user_id)}
                         onChange={() => toggleCandidate(candidate.user_id)}
-                        className="
-                          mt-1 h-4 w-4 rounded
-                          border-gray-300 dark:border-gray-600
-                          text-indigo-600 focus:ring-indigo-500
-                        "
+                        className="mt-1 h-4 w-4 shrink-0 accent-brand"
                       />
                       <span className="min-w-0">
-                        <span className="block text-sm font-medium text-gray-900 dark:text-white">
+                        <span className="block text-sm font-medium text-ink">
                           {candidate.name}
                         </span>
-                        <span className="block text-xs text-gray-500 dark:text-gray-400">
+                        <span className="block text-xs text-soft">
                           {candidate.email}
                           {candidate.phone && ` • ${candidate.phone}`}
                         </span>
-                        <span className="block text-xs text-gray-500 dark:text-gray-400">
+                        <span className="block text-xs text-soft">
                           {candidate.jobTitles.join(", ")}
                         </span>
                       </span>
@@ -633,111 +536,14 @@ export default function AssignedCandidates({
                 </div>
               )}
             </div>
-
-            <div
-              className="
-                flex items-center justify-between gap-3
-                border-t border-gray-200 dark:border-gray-800
-                p-6
-              "
-            >
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                {selectedIds.size} selected
-              </p>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setShowAssignModal(false)}
-                  disabled={assigning}
-                  className="
-                    px-4 py-2 rounded-lg
-                    border border-gray-300 dark:border-gray-700
-                    text-gray-600 dark:text-gray-400
-                    hover:bg-gray-50 dark:hover:bg-gray-800
-                    transition disabled:opacity-60
-                  "
-                >
-                  Cancel
-                </button>
-
-                <button
-                  onClick={handleAssign}
-                  disabled={assigning || selectedIds.size === 0}
-                  className="
-                    px-4 py-2 rounded-lg
-                    bg-indigo-600 hover:bg-indigo-700
-                    text-white text-sm font-medium
-                    transition disabled:opacity-60
-                  "
-                >
-                  {assigning
-                    ? "Assigning..."
-                    : selectedIds.size > 0
-                    ? `Assign (${selectedIds.size})`
-                    : "Assign"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {assignmentToRemove && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-          <div
-            className="
-              bg-white dark:bg-gray-900
-              border border-gray-200 dark:border-gray-800
-              p-6 rounded-2xl w-full max-w-sm shadow-xl
-            "
-          >
-            <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-              Remove Candidate?
-            </h3>
-
-            <p className="text-gray-600 dark:text-gray-400 text-sm mt-2">
-              Remove{" "}
-              {assignmentToRemove.candidate_name ||
-                `Candidate ${assignmentToRemove.candidate_id}`}{" "}
-              from this assessment? They will no longer be able to take it.
-            </p>
-
-            {removeError && (
-              <p className="text-sm text-red-600 dark:text-red-400 mt-3">
-                {removeError}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-3 mt-6">
-              <button
-                onClick={() => setAssignmentToRemove(null)}
-                disabled={removing}
-                className="
-                  px-4 py-2 rounded-lg
-                  bg-gray-100 text-gray-700
-                  hover:bg-gray-200
-                  dark:bg-gray-800 dark:text-gray-300
-                  transition disabled:opacity-60
-                "
-              >
-                Cancel
-              </button>
-
-              <button
-                onClick={handleRemove}
-                disabled={removing}
-                className="
-                  px-4 py-2 rounded-lg
-                  bg-red-600 text-white
-                  hover:bg-red-700
-                  transition disabled:opacity-60
-                "
-              >
-                {removing ? "Removing..." : "Confirm Remove"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDelete title="Remove Candidate?" confirm="Confirm Remove" working="Removing..." busy={removing} onClose={() => setAssignmentToRemove(null)} onConfirm={() => void handleRemove()}>
+              <p>Remove{" "}{assignmentToRemove.candidate_name || `Candidate ${assignmentToRemove.candidate_id}`}{" "}from this assessment? They will no longer be able to take it.</p>
+              {removeError && <p role="alert" className="text-bad">{removeError}</p>}
+            </ConfirmDelete>
       )}
     </div>
   );

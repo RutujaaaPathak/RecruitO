@@ -1,0 +1,58 @@
+{
+	# The health check asks every few seconds.
+	log default {
+		exclude admin.api
+	}
+	servers {
+		# Uploads: 5 MB resumes and 12 MB interview recordings on a slow connection.
+		timeouts {
+			read_body 3m
+			read_header 15s
+		}
+	}
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=(self), payment=(), usb=()"
+		# The site loads nothing from others. nominatim turns a location into a city name when a candidate asks for it.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		-Server
+	}
+
+	handle_path /api/* {
+		# Measurements and states are for the inside of the server only.
+		@internal path /metrics /health/ready
+		respond @internal 404
+
+		request_body {
+			max_size 20MB
+		}
+		header Cache-Control "no-store"
+		reverse_proxy api:8000 {
+			header_down -Server
+		}
+	}
+
+	# Built files carry a fingerprint in their name, so browsers may keep them. A missing one must be a real 404.
+	handle /assets/* {
+		root * /srv
+		@built path_regexp -[A-Za-z0-9_-]{8}\.(js|css|woff2)$
+		header @built Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		@page path_regexp ^/[^.]*$
+		header @page Cache-Control "no-cache"
+		file_server
+	}
+}

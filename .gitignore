@@ -1,0 +1,47 @@
+# Secrets. Only the documented templates are committed.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+
+# Database backups and local databases
+backups/
+*.dump
+*.backup
+*.bak
+*.sqlite
+*.sqlite3
+*.db
+
+# Environments, dependencies and caches
+venv/
+.venv/
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Build output and logs
+dist/
+*.tsbuildinfo
+*.log
+
+# Editor and system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Pictures and notes left by local checks
+frontend/x-dashboard_*.png
+frontend/x.txt

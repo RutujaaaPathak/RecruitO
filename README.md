@@ -22,6 +22,8 @@ RecruitO aims to solve these problems through AI-driven recruitment workflows.
 
 ---
 
+[Put it on a server](DEPLOYMENT.md): the production setup, backups and updates.
+
 # Features
 
 ## User Module
@@ -36,6 +38,12 @@ Users can:
 * Apply for jobs
 * Attend AI-powered mock interviews
 * Participate in company interviews
+* Build, check and tailor [resume versions](RESUME_INTELLIGENCE.md), and choose which one to send
+* Find jobs and internships with explained [recommendations](JOB_RECOMMENDATIONS.md), sentence search, comparison and alerts
+* Build guided projects with a [project mentor](PROJECT_MENTOR.md)
+* Link public GitHub repositories, read-only, as [practical skill evidence](GITHUB_SKILL_VERIFICATION.md)
+* Choose whether companies can [find them](CANDIDATE_DISCOVERY.md), preview what is shown, and answer invitations
+* Follow each application, choose interview times, and answer offers
 
 ### Supported Domains
 
@@ -62,6 +70,9 @@ Companies can:
 * Review applications
 * View candidate matching percentages
 * Conduct interviews directly on the platform
+* [Discover candidates](CANDIDATE_DISCOVERY.md) who agreed to be found, with reasons, talent pools and invitations
+* Work as a team with roles, and build their own [hiring workflow](RECRUITMENT_PIPELINE.md) with scorecards, offers and joining
+* [Plan interviews](INTERVIEW_SCHEDULING.md) for several candidates without conflicts
 
 ---
 
@@ -167,12 +178,19 @@ Interview Process
 Final Evaluation
 ```
 
+Companies can replace the steps after an application with their own stages. See [RECRUITMENT_PIPELINE.md](RECRUITMENT_PIPELINE.md). These features need database revision `0043_offers_joining`.
+
+Code is accepted at once and graded by workers. See [DISTRIBUTED_EXECUTION.md](DISTRIBUTED_EXECUTION.md) for how it works and how to start it, [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) for the reasoning, and [PERFORMANCE_BENCHMARKS.md](PERFORMANCE_BENCHMARKS.md) for measurements. This needs database revision `0044_execution_jobs`.
+
 ---
 
 # Match Scoring
 
 RecruitO scores a resume against a job using two independent, explainable
-signals. Per-application results are exposed via:
+signals. New applications are scored on a stored copy of the submitted resume and job.
+Requirement-level matching is described in [RESUME_INTELLIGENCE.md](RESUME_INTELLIGENCE.md).
+The order of recommended jobs is a separate score, described in [JOB_RECOMMENDATIONS.md](JOB_RECOMMENDATIONS.md).
+Per-application results are exposed via:
 
 * `GET /applications/{id}/skill-gap` — matched vs. missing required skills.
 * `GET /applications/{id}/semantic-match` — embedding-based similarity.
@@ -235,6 +253,9 @@ improvement suggestions**. It is grounded in the existing signals: the matched
 and missing skills from `analyze_skill_gap`, the stored ATS `match_score`, and
 a freshly computed `semantic_score`.
 
+The resume text is sent to the LLM only when the candidate allows it for that request
+(`?allow_ai=true`). Otherwise the built-in rules write the plan.
+
 ## Configuring the LLM (required for AI-generated plans)
 
 Add the backend-only API key to `backend/.env` (copy `.env.example`):
@@ -277,7 +298,12 @@ provided inline in the prompt.
 
 ## Database
 
-* PostgreSQL / MongoDB
+* PostgreSQL 17 with pgvector 0.8 or newer
+
+## Code Execution
+
+* Docker sandboxes
+* Optional: Redis and Celery workers, Prometheus and Grafana
 
 ## AI Components
 
@@ -298,8 +324,8 @@ provided inline in the prompt.
 * Real-time AI career mentor
 * Multi-language support
 * Advanced fraud detection
-* Recruiter assistance tools
-* Enterprise hiring solutions
+* Email and calendar delivery for hiring events
+* Electronic signatures for offers
 
 ---
 

@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ChevronDown,
-  ChevronUp,
+  Check,
+  ArrowDown,
+  ArrowUp,
+  Eye,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import {
+  AssessmentGenerationJob,
   AssessmentQuestion,
+  AssessmentQuestionReviewStatus,
   CodingQuestionFormState,
   McqQuestionFormState,
   QuestionPayload,
@@ -25,35 +30,46 @@ import {
   questionToCodingForm,
   questionToMcqForm,
   reorderQuestions,
+  reviewQuestion,
+  reviewQuestionsBatch,
   sectionQuestionType,
   updateQuestion,
   validateCodingForm,
   validateMcqForm,
 } from "../../lib/questions";
 import { AssessmentSection, SECTION_TYPE_LABELS } from "../../lib/assessments";
+import AiGenerationModal from "./AiGenerationModal";
+import QuestionPreviewModal from "./QuestionPreviewModal";
+import {
+  QUESTION_REVIEW_STATUS_LABELS,
+  QUESTION_VALIDATION_STATUS_LABELS,
+  questionReviewBadgeClass,
+  questionValidationBadgeClass,
+  validationNotesMessage,
+} from "./questionStatus";
+import { Notice } from "../../components/system";
+import { ConfirmDelete, Modal } from "../../components/system/Modal";
+import { badge, button, field, label, number } from "../../components/system/styles";
 
 interface SectionQuestionsProps {
   assessmentId: number;
   section: AssessmentSection;
 }
 
-const boxClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const boxClass = field;
 
-const labelClass =
-  "block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1";
+const labelClass = label;
 
-const iconButtonClass = `
-  p-2 rounded-lg transition
-  text-gray-500 hover:text-gray-900 hover:bg-gray-100
-  dark:text-gray-400 dark:hover:text-white dark:hover:bg-gray-800
-  disabled:opacity-40 disabled:cursor-not-allowed
-`;
+const iconButtonClass = button.icon;
+
+type ReviewFilter = "all" | AssessmentQuestionReviewStatus;
+
+const REVIEW_FILTERS: { value: ReviewFilter; label: string }[] = [
+  { value: "all", label: "All review statuses" },
+  { value: "draft", label: "Draft" },
+  { value: "approved", label: "Approved" },
+  { value: "rejected", label: "Rejected" },
+];
 
 interface TestCaseEditorProps {
   label: string;
@@ -82,40 +98,40 @@ function TestCaseEditor({ label, hint, cases, onChange }: TestCaseEditorProps) {
   return (
     <div>
       <div className="flex items-center justify-between mb-1">
-        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+        <label className="text-sm font-medium text-ink">
           {label}
         </label>
         <button
           onClick={addCase}
-          className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+          className={button.text}
         >
           + Add case
         </button>
       </div>
 
       {hint && (
-        <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">{hint}</p>
+        <p className="text-xs text-soft mb-2">{hint}</p>
       )}
 
       <div className="space-y-2">
         {cases.length === 0 ? (
-          <p className="text-xs text-gray-500 dark:text-gray-400">
+          <p className="text-xs text-soft">
             No test cases yet.
           </p>
         ) : (
           cases.map((c, i) => (
             <div
               key={i}
-              className="space-y-2 rounded-xl border border-gray-200 dark:border-gray-700 p-3 bg-white dark:bg-gray-800"
+              className="space-y-2 rounded-lg border border-line p-3 bg-surface"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                <span className="text-xs font-medium text-soft">
                   Case {i + 1}
                 </span>
                 <button
                   onClick={() => removeCase(i)}
                   aria-label={`Remove ${label} case ${i + 1}`}
-                  className="text-gray-400 hover:text-red-500 transition"
+                  className="text-faint hover:text-bad transition"
                 >
                   <X size={14} />
                 </button>
@@ -154,11 +170,20 @@ export default function SectionQuestions({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [reviewingQuestionId, setReviewingQuestionId] = useState<number | null>(
+    null
+  );
+  const [batchBusy, setBatchBusy] = useState<boolean>(false);
 
   const [modal, setModal] = useState<{
     mode: "add" | "edit";
     question: AssessmentQuestion | null;
   } | null>(null);
+  const [previewQuestion, setPreviewQuestion] =
+    useState<AssessmentQuestion | null>(null);
+  const [showAiModal, setShowAiModal] = useState<boolean>(false);
   const [mcqForm, setMcqForm] = useState<McqQuestionFormState>(
     emptyMcqQuestionForm()
   );
@@ -172,23 +197,42 @@ export default function SectionQuestions({
     useState<AssessmentQuestion | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const loadQuestions = useCallback(async (): Promise<void> => {
-    try {
-      const data = await listQuestions(assessmentId, section.id);
-      setQuestions(data);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load questions");
-    } finally {
-      setLoading(false);
-    }
-  }, [assessmentId, section.id]);
+  const loadQuestions = useCallback(
+    async (statusFilter?: ReviewFilter): Promise<void> => {
+      const activeFilter = statusFilter ?? reviewFilter;
+      setLoading(true);
+      try {
+        const data = await listQuestions(
+          assessmentId,
+          section.id,
+          activeFilter === "all" ? undefined : activeFilter
+        );
+        setQuestions(data);
+        setError(null);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to load questions");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [assessmentId, section.id, reviewFilter]
+  );
 
   useEffect(() => {
     if (qType) {
-      loadQuestions();
+      void loadQuestions();
     }
   }, [qType, loadQuestions]);
+
+  useEffect(() => {
+    setSelectedIds((previous) => {
+      const visibleIds = new Set(questions.map((question) => question.id));
+      const next = new Set(
+        [...previous].filter((questionId) => visibleIds.has(questionId))
+      );
+      return next.size === previous.size ? previous : next;
+    });
+  }, [questions]);
 
   const openAdd = (): void => {
     setMcqForm(emptyMcqQuestionForm());
@@ -241,21 +285,16 @@ export default function SectionQuestions({
   const handleSubmit = async (): Promise<void> => {
     if (!modal) return;
 
-    let validationError: string | null;
-    let payload: QuestionPayload;
-
-    if (qType === "mcq") {
-      validationError = validateMcqForm(mcqForm);
-      payload = mcqFormToPayload(mcqForm);
-    } else {
-      validationError = validateCodingForm(codingForm);
-      payload = codingFormToPayload(codingForm);
-    }
+    const validationError =
+      qType === "mcq" ? validateMcqForm(mcqForm) : validateCodingForm(codingForm);
 
     if (validationError) {
       setFormError(validationError);
       return;
     }
+
+    const payload: QuestionPayload =
+      qType === "mcq" ? mcqFormToPayload(mcqForm) : codingFormToPayload(codingForm);
 
     setSubmitting(true);
     setFormError(null);
@@ -327,9 +366,126 @@ export default function SectionQuestions({
     }
   };
 
+  const handleGenerationFinished = (job: AssessmentGenerationJob): void => {
+    if (job.status !== "succeeded" && job.status !== "partial") return;
+
+    const generatedCount = job.result_summary?.generated_count;
+    const countText =
+      typeof generatedCount === "number"
+        ? `${generatedCount} ${generatedCount === 1 ? "question" : "questions"}`
+        : "New questions";
+
+    setSuccessMessage(
+      `${countText} generated and saved as drafts. Review them below.`
+    );
+    setError(null);
+
+    if (reviewFilter === "draft") {
+      void loadQuestions("draft");
+    } else {
+      setReviewFilter("draft");
+    }
+  };
+
+  const handleReview = async (
+    question: AssessmentQuestion,
+    reviewStatus: AssessmentQuestionReviewStatus
+  ): Promise<void> => {
+    setReviewingQuestionId(question.id);
+    setSuccessMessage(null);
+    setError(null);
+    try {
+      await reviewQuestion(assessmentId, section.id, question.id, {
+        review_status: reviewStatus,
+      });
+      setSuccessMessage(
+        reviewStatus === "approved"
+          ? "Question approved."
+          : "Question rejected."
+      );
+      await loadQuestions();
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Failed to update question review"
+      );
+    } finally {
+      setReviewingQuestionId(null);
+    }
+  };
+
+  const handleBatchReview = async (
+    reviewStatus: "approved" | "rejected"
+  ): Promise<void> => {
+    const questionIds = [...selectedIds];
+    if (questionIds.length === 0) return;
+
+    if (reviewStatus === "approved" && invalidSelectedCount > 0) {
+      setError(
+        "Cannot approve invalid questions. Fix validation issues or reject them."
+      );
+      return;
+    }
+
+    setBatchBusy(true);
+    setSuccessMessage(null);
+    setError(null);
+    try {
+      await reviewQuestionsBatch(assessmentId, section.id, {
+        question_ids: questionIds,
+        review_status: reviewStatus,
+      });
+      setSelectedIds(new Set());
+      setSuccessMessage(
+        reviewStatus === "approved"
+          ? `${questionIds.length} questions approved.`
+          : `${questionIds.length} questions rejected.`
+      );
+      await loadQuestions();
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Failed to update question reviews"
+      );
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const toggleSelected = (questionId: number): void => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(questionId)) {
+        next.delete(questionId);
+      } else {
+        next.add(questionId);
+      }
+      return next;
+    });
+  };
+
+  const allVisibleSelected =
+    questions.length > 0 &&
+    questions.every((question) => selectedIds.has(question.id));
+  const invalidSelectedCount = questions.filter(
+    (question) =>
+      selectedIds.has(question.id) && question.validation_status !== "valid"
+  ).length;
+
+  const toggleAllVisible = (): void => {
+    setSelectedIds(
+      allVisibleSelected
+        ? new Set()
+        : new Set(questions.map((question) => question.id))
+    );
+  };
+
+  const handlePreviewEdit = (question: AssessmentQuestion): void => {
+    setPreviewQuestion(null);
+    openEdit(question);
+  };
+
   if (!qType) {
     return (
-      <div className="rounded-xl border border-dashed border-gray-300 dark:border-gray-700 p-4 text-sm text-gray-500 dark:text-gray-400">
+      <div className="rounded-lg border border-dashed border-line-strong p-4 text-sm text-soft">
         Question bank entries are not supported for{" "}
         {SECTION_TYPE_LABELS[section.section_type]} sections yet. This section
         type is handled separately and will be configured later.
@@ -340,145 +496,341 @@ export default function SectionQuestions({
   return (
     <div>
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <p className="text-sm font-semibold text-gray-900 dark:text-white">
-          Question Bank
-          {!loading && !error && questions.length > 0 && (
-            <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">
-              {questions.length} {questions.length === 1 ? "question" : "questions"}
-            </span>
+      <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+        <div>
+          <p className="text-sm font-semibold text-ink">
+            Question Bank
+            {!loading && !error && questions.length > 0 && (
+              <span className="ml-2 text-xs font-normal text-soft">
+                {questions.length}{" "}
+                {questions.length === 1 ? "question" : "questions"}
+              </span>
+            )}
+          </p>
+          {reviewFilter !== "all" && !loading && !error && (
+            <p className="text-xs text-soft mt-1">
+              Showing {QUESTION_REVIEW_STATUS_LABELS[reviewFilter].toLowerCase()}{" "}
+              questions only.
+            </p>
           )}
-        </p>
+        </div>
 
-        <button
-          onClick={openAdd}
-          disabled={busy}
-          className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg text-sm font-medium transition disabled:opacity-60"
-        >
-          <Plus size={14} />
-          Add Question
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={reviewFilter}
+            onChange={(e) => setReviewFilter(e.target.value as ReviewFilter)}
+            aria-label="Filter questions by review status"
+            className="px-3 py-2 rounded-lg text-xs font-medium border border-line-strong bg-surface text-ink rc-focus"
+          >
+            {REVIEW_FILTERS.map((filter) => (
+              <option key={filter.value} value={filter.value}>
+                {filter.label}
+              </option>
+            ))}
+          </select>
+
+          {(qType === "mcq" || qType === "coding") && (
+            <button
+              onClick={() => setShowAiModal(true)}
+              disabled={busy}
+              className={button.secondary}
+            >
+              <Sparkles size={14} />
+              Generate with AI
+            </button>
+          )}
+
+          <button
+            onClick={openAdd}
+            disabled={busy}
+            className={button.primary}
+          >
+            <Plus size={14} />
+            Add Question
+          </button>
+        </div>
       </div>
 
       {successMessage && (
-        <div className="mb-4 flex items-center justify-between p-3 rounded-xl text-xs bg-green-500/10 border border-green-500/20 text-green-600 dark:text-green-400">
-          <span>{successMessage}</span>
-          <button
-            onClick={() => setSuccessMessage(null)}
-            aria-label="Dismiss message"
-          >
-            <X size={14} />
-          </button>
-        </div>
+        <Notice tone="good" onDismiss={() => setSuccessMessage(null)} dismissLabel="Dismiss message" className="mb-4">{successMessage}</Notice>
       )}
 
       {error && (
-        <div className="mb-4 p-3 rounded-xl text-xs bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400">
-          {error}
-        </div>
+        <Notice tone="bad">{error}</Notice>
       )}
 
       {loading && (
-        <p className="text-sm text-gray-500 dark:text-gray-400">
+        <p className="text-sm text-soft">
           Loading questions...
         </p>
       )}
 
       {!loading && !error && questions.length === 0 && (
-        <p className="text-sm text-gray-500 dark:text-gray-400">
-          No questions in this section yet. Add your first question.
-        </p>
+        <div className="text-sm text-soft">
+          <p>
+            {reviewFilter === "all"
+              ? "No questions in this section yet. Add your first question."
+              : `No ${QUESTION_REVIEW_STATUS_LABELS[
+                  reviewFilter
+                ].toLowerCase()} questions in this section.`}
+          </p>
+          {reviewFilter !== "all" && (
+            <button
+              onClick={() => setReviewFilter("all")}
+              className={button.text + " mt-2"}
+            >
+              Clear review filter
+            </button>
+          )}
+        </div>
       )}
 
       {!loading && !error && questions.length > 0 && (
-        <div className="space-y-2">
-          {questions.map((question, index) => (
-            <div
-              key={question.id}
-              className="flex items-center gap-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 py-3"
-            >
-              <span className="
-                w-7 h-7 shrink-0 rounded-full
-                bg-indigo-600/10 text-indigo-600 dark:text-indigo-400
-                flex items-center justify-center text-xs font-semibold
-              ">
-                {question.question_order}
+        <>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-sunken px-3 py-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-ink">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={toggleAllVisible}
+                disabled={batchBusy}
+                className="accent-brand h-4 w-4"
+              />
+              Select all ({questions.length})
+            </label>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-soft">
+                {selectedIds.size} selected
               </span>
-
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-gray-900 dark:text-white line-clamp-1">
-                  {question.question_text}
-                </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {question.question_type === "mcq"
-                    ? `${question.options?.length ?? 0} options`
-                    : "Coding"}
-                  {question.marks != null && ` • ${question.marks} marks`}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => handleMove(index, -1)}
-                  disabled={busy || index === 0}
-                  aria-label="Move question up"
-                  className={iconButtonClass}
-                >
-                  <ChevronUp size={16} />
-                </button>
-
-                <button
-                  onClick={() => handleMove(index, 1)}
-                  disabled={busy || index === questions.length - 1}
-                  aria-label="Move question down"
-                  className={iconButtonClass}
-                >
-                  <ChevronDown size={16} />
-                </button>
-
-                <button
-                  onClick={() => openEdit(question)}
-                  disabled={busy}
-                  aria-label="Edit question"
-                  className={iconButtonClass}
-                >
-                  <Pencil size={16} />
-                </button>
-
-                <button
-                  onClick={() => setQuestionToDelete(question)}
-                  disabled={busy}
-                  aria-label="Delete question"
-                  className={iconButtonClass}
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
+              <button
+                onClick={() => void handleBatchReview("approved")}
+                disabled={
+                  selectedIds.size === 0 ||
+                  batchBusy ||
+                  invalidSelectedCount > 0
+                }
+                title={
+                  invalidSelectedCount > 0
+                    ? "Invalid questions cannot be approved"
+                    : undefined
+                }
+                className={button.small}
+              >
+                <Check size={13} />
+                Approve selected
+              </button>
+              <button
+                onClick={() => void handleBatchReview("rejected")}
+                disabled={selectedIds.size === 0 || batchBusy}
+                className={button.small}
+              >
+                <X size={13} />
+                Reject selected
+              </button>
             </div>
-          ))}
-        </div>
+          </div>
+
+          {invalidSelectedCount > 0 && (
+            <p className="mb-3 text-xs text-bad">
+              {invalidSelectedCount} selected{" "}
+              {invalidSelectedCount === 1 ? "question is" : "questions are"} not
+              valid and cannot be approved.
+            </p>
+          )}
+
+          {reviewFilter !== "all" && (
+            <p className="mb-3 text-xs text-soft">
+              Reordering is disabled while a review filter is active.
+            </p>
+          )}
+
+          <div className="space-y-2">
+            {questions.map((question, index) => {
+              const validationMessage = validationNotesMessage(
+                question.validation_notes
+              );
+              const reviewBusy =
+                busy || batchBusy || reviewingQuestionId !== null;
+
+              return (
+                <div
+                  key={question.id}
+                  className="flex flex-wrap items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3 sm:flex-nowrap"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(question.id)}
+                    onChange={() => toggleSelected(question.id)}
+                    disabled={batchBusy}
+                    aria-label={`Select question ${question.question_order}`}
+                    className="mt-1 accent-brand h-4 w-4 shrink-0"
+                  />
+
+                  <span
+                    className={number}
+                  >
+                    {question.question_order}
+                  </span>
+
+                  <div className="min-w-40 flex-1">
+                    <p className="text-sm font-medium text-ink line-clamp-2">
+                      {question.question_text}
+                    </p>
+
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`${badge} ${questionReviewBadgeClass(
+                          question.review_status
+                        )}`}
+                      >
+                        {QUESTION_REVIEW_STATUS_LABELS[question.review_status]}
+                      </span>
+
+                      {question.validation_status !== "valid" && (
+                        <span
+                          className={`${badge} ${questionValidationBadgeClass(
+                            question.validation_status
+                          )}`}
+                        >
+                          {
+                            QUESTION_VALIDATION_STATUS_LABELS[
+                              question.validation_status
+                            ]
+                          }
+                        </span>
+                      )}
+
+                      {question.source === "ai" && (
+                        <span className={badge + " bg-brand-tint text-brand-ink"}>
+                          AI
+                        </span>
+                      )}
+
+                      <span className="text-xs text-soft">
+                        {question.question_type === "mcq"
+                          ? `${question.options?.length ?? 0} options`
+                          : "Coding"}
+                        {question.marks != null && ` • ${question.marks} marks`}
+                        {question.difficulty && ` • ${question.difficulty}`}
+                      </span>
+                    </div>
+
+                    {validationMessage && (
+                      <p className="mt-1 text-xs text-bad">
+                        {validationMessage}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-1">
+                    <button
+                      onClick={() => setPreviewQuestion(question)}
+                      disabled={reviewBusy}
+                      aria-label="Preview question"
+                      title="Preview question"
+                      className={iconButtonClass}
+                    >
+                      <Eye size={16} />
+                    </button>
+
+                    {question.review_status !== "approved" && (
+                      <button
+                        onClick={() => void handleReview(question, "approved")}
+                        disabled={
+                          reviewBusy ||
+                          question.validation_status !== "valid"
+                        }
+                        aria-label="Approve question"
+                        title={
+                          question.validation_status === "valid"
+                            ? "Approve question"
+                            : "Only valid questions can be approved"
+                        }
+                        className={`${iconButtonClass} disabled:text-good`}
+                      >
+                        <Check size={16} />
+                      </button>
+                    )}
+
+                    {question.review_status !== "rejected" && (
+                      <button
+                        onClick={() => void handleReview(question, "rejected")}
+                        disabled={reviewBusy}
+                        aria-label="Reject question"
+                        title="Reject question"
+                        className={`${iconButtonClass} disabled:text-bad`}
+                      >
+                        <X size={16} />
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => handleMove(index, -1)}
+                      disabled={reviewBusy || reviewFilter !== "all" || index === 0}
+                      aria-label="Move question up"
+                      title={
+                        reviewFilter !== "all"
+                          ? "Clear the review filter to reorder questions"
+                          : "Move question up"
+                      }
+                      className={iconButtonClass}
+                    >
+                      <ArrowUp size={16} />
+                    </button>
+
+                    <button
+                      onClick={() => handleMove(index, 1)}
+                      disabled={
+                        reviewBusy ||
+                        reviewFilter !== "all" ||
+                        index === questions.length - 1
+                      }
+                      aria-label="Move question down"
+                      title={
+                        reviewFilter !== "all"
+                          ? "Clear the review filter to reorder questions"
+                          : "Move question down"
+                      }
+                      className={iconButtonClass}
+                    >
+                      <ArrowDown size={16} />
+                    </button>
+
+                    <button
+                      onClick={() => openEdit(question)}
+                      disabled={reviewBusy}
+                      aria-label="Edit question"
+                      className={iconButtonClass}
+                    >
+                      <Pencil size={16} />
+                    </button>
+
+                    <button
+                      onClick={() => setQuestionToDelete(question)}
+                      disabled={reviewBusy}
+                      aria-label="Delete question"
+                      className={iconButtonClass}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
       )}
 
       {/* Add / Edit Question Modal */}
       {modal && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="
-            bg-white dark:bg-gray-900
-            w-full max-h-[90vh] overflow-y-auto
-            rounded-2xl p-6
-            border border-gray-200 dark:border-gray-800
-            shadow-xl space-y-4
-          "
-            style={{ maxWidth: qType === "coding" ? "48rem" : "40rem" }}
-          >
-            <div className="flex justify-between items-center">
-              <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                {modal.mode === "add" ? "Add Question" : "Edit Question"}
-              </h3>
-              <button onClick={() => setModal(null)} aria-label="Close dialog">
-                <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-              </button>
-            </div>
+        <Modal title={modal.mode === "add" ? "Add Question" : "Edit Question"} size={qType === "coding" ? "xl" : "lg"} busy={submitting} onClose={() => setModal(null)}>
+            {modal.question?.source === "ai" && (
+              <div className="rounded-lg border border-transparent bg-brand-tint p-3 text-xs text-brand-ink">
+                Saving edits re-validates this generated question and returns it
+                to draft for review.
+              </div>
+            )}
 
             {qType === "mcq" ? (
               <>
@@ -496,6 +848,20 @@ export default function SectionQuestions({
                 </div>
 
                 <div>
+                  <div className="grid gap-3 sm:grid-cols-2 mb-4">
+                    <label className={labelClass}>Topic
+                      <input className={boxClass} placeholder="e.g. SQL" maxLength={100} value={mcqForm.category ?? ""}
+                        onChange={e=>setMcqForm({...mcqForm, category:e.target.value})}/>
+                    </label>
+                    <label className={labelClass}>Difficulty
+                      <select className={boxClass} value={mcqForm.difficulty ?? ""}
+                        onChange={e=>setMcqForm({...mcqForm, difficulty:e.target.value})}>
+                        <option value="">Unrated</option>
+                        {Array.from(new Set(["easy","medium","hard",mcqForm.difficulty])).filter(Boolean)
+                          .map(level=><option key={level} value={level}>{level}</option>)}
+                      </select>
+                    </label>
+                  </div>
                   <label className={labelClass}>Options *</label>
                   <div className="space-y-2">
                     {mcqForm.options.map((option, i) => (
@@ -508,7 +874,7 @@ export default function SectionQuestions({
                             setMcqForm({ ...mcqForm, correctIndex: i })
                           }
                           aria-label={`Select option ${i + 1} as the correct answer`}
-                          className="accent-indigo-600 h-4 w-4 shrink-0"
+                          className="accent-brand h-4 w-4 shrink-0"
                         />
                         <input
                           type="text"
@@ -518,7 +884,7 @@ export default function SectionQuestions({
                           className={boxClass}
                         />
                         {mcqForm.correctIndex === i && (
-                          <span className="shrink-0 text-xs font-medium text-green-600 dark:text-green-400">
+                          <span className="shrink-0 text-xs font-medium text-good">
                             Correct
                           </span>
                         )}
@@ -526,7 +892,7 @@ export default function SectionQuestions({
                           onClick={() => removeOption(i)}
                           disabled={mcqForm.options.length <= 2}
                           aria-label={`Remove option ${i + 1}`}
-                          className="shrink-0 text-gray-400 hover:text-red-500 transition disabled:opacity-40"
+                          className="shrink-0 text-faint hover:text-bad transition disabled:opacity-40"
                         >
                           <X size={16} />
                         </button>
@@ -535,7 +901,7 @@ export default function SectionQuestions({
                   </div>
                   <button
                     onClick={addOption}
-                    className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                    className={button.text + " mt-2"}
                   >
                     + Add option
                   </button>
@@ -687,19 +1053,13 @@ export default function SectionQuestions({
                       {SUPPORTED_CODING_LANGUAGES.map((lang) => (
                         <label
                           key={lang}
-                          className="
-                            flex items-center gap-2 px-3 py-2 rounded-lg text-sm
-                            border border-gray-300 dark:border-gray-700
-                            bg-white text-gray-700
-                            dark:bg-gray-800 dark:text-gray-300
-                            cursor-pointer select-none
-                          "
+                          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm border border-line-strong bg-surface text-ink cursor-pointer select-none"
                         >
                           <input
                             type="checkbox"
                             checked={codingForm.supported_languages.includes(lang)}
                             onChange={() => toggleLanguage(lang)}
-                            className="accent-indigo-600"
+                            className="accent-brand"
                           />
                           {lang}
                         </label>
@@ -777,7 +1137,7 @@ export default function SectionQuestions({
             <button
               onClick={handleSubmit}
               disabled={submitting}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-medium transition disabled:opacity-60"
+              className={button.primary + " w-full"}
             >
               {submitting
                 ? "Saving..."
@@ -787,54 +1147,35 @@ export default function SectionQuestions({
             </button>
 
             {formError && (
-              <p className="text-sm text-red-600 dark:text-red-400 text-center">
+              <p className="text-sm text-bad text-center">
                 {formError}
               </p>
             )}
-          </div>
-        </div>
+        </Modal>
+      )}
+
+      {showAiModal && (
+        <AiGenerationModal
+          assessmentId={assessmentId}
+          section={section}
+          onClose={() => setShowAiModal(false)}
+          onJobFinished={handleGenerationFinished}
+        />
+      )}
+
+      {previewQuestion && (
+        <QuestionPreviewModal
+          question={previewQuestion}
+          onClose={() => setPreviewQuestion(null)}
+          onEdit={handlePreviewEdit}
+        />
       )}
 
       {/* Delete Question Modal */}
       {questionToDelete && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="
-            bg-white dark:bg-gray-900
-            border border-gray-200 dark:border-gray-800
-            p-6 rounded-2xl w-full max-w-sm shadow-xl
-          ">
-            <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-              Delete Question?
-            </h3>
-
-            <p className="text-gray-600 dark:text-gray-400 text-sm mt-2">
-              This will permanently delete this question from the section.
-              This action cannot be undone.
-            </p>
-
-            <div className="flex justify-end gap-3 mt-6">
-              <button
-                onClick={() => setQuestionToDelete(null)}
-                className="
-                  px-4 py-2 rounded-lg
-                  bg-gray-100 text-gray-700
-                  hover:bg-gray-200
-                  dark:bg-gray-800 dark:text-gray-300
-                "
-              >
-                Cancel
-              </button>
-
-              <button
-                onClick={handleDelete}
-                disabled={busy}
-                className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
-              >
-                {busy ? "Deleting..." : "Confirm Delete"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDelete title="Delete Question?" confirm="Confirm Delete" working="Deleting..." busy={busy} onClose={() => setQuestionToDelete(null)} onConfirm={() => void handleDelete()}>
+              <p>This will permanently delete this question from the section. This action cannot be undone.</p>
+            </ConfirmDelete>
       )}
     </div>
   );

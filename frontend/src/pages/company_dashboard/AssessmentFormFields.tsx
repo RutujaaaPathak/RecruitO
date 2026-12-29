@@ -4,26 +4,22 @@ import {
   ASSESSMENT_STATUSES,
   ASSESSMENT_STATUS_LABELS,
 } from "../../lib/assessments";
+import { field, label } from "../../components/system/styles";
 
 interface AssessmentFormFieldsProps {
+  draftOnly?: boolean;
   form: AssessmentFormState;
   onChange: (next: AssessmentFormState) => void;
 }
 
-const fieldClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const fieldClass = field;
 
-const labelClass =
-  "block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1";
+const labelClass = label;
 
 export default function AssessmentFormFields({
   form,
   onChange,
+  draftOnly,
 }: AssessmentFormFieldsProps) {
   const update = <K extends keyof AssessmentFormState>(
     key: K,
@@ -71,6 +67,7 @@ export default function AssessmentFormFields({
         <div>
           <label className={labelClass}>Status</label>
           <select
+            disabled={draftOnly}
             value={form.status}
             onChange={(e) =>
               update("status", e.target.value as AssessmentStatus)

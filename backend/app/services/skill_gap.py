@@ -10,7 +10,8 @@ missing, plus simple learning recommendations.
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from app.services.resume_parser import normalize_skill, extract_skills_from_text
+from app.services import match_score, resume_terms as terms
+from app.services.resume_parser import normalize_skill
 
 # Keep the vocab import for grouping recommendations by family.
 from app.services.resume_parser import SKILL_VOCABULARY  # noqa: F401
@@ -104,21 +105,18 @@ def analyze_skill_gap(
 ) -> SkillGapReport:
     """Compare a resume against a job's required skills.
 
-    Matching reuses the ATS parser's normalization and membership logic, so the
-    vocabulary and canonical spelling are identical to the existing match
-    scorer. The `job_description` is (for now) informational; only explicitly
+    A skill counts when match_score finds it, so this report and the ATS score
+    always agree, including on other spellings such as Postgres and PostgreSQL. The `job_description` is (for now) informational; only explicitly
     required skills drive the gap so results stay transparent and deterministic.
     """
-    resume_norm = (resume_text or "").strip()
-    required = [normalize_skill(s) for s in (job_skills or [])]
-    required = [s for s in required if s]
+    rows = match_score.lines(resume_text)
+    required = list(dict.fromkeys(s for s in map(normalize_skill, job_skills or []) if s))
 
     matched: List[str] = []
     missing_raw: List[str] = []
     for skill in required:
-        if _has_skill(resume_norm, skill):
-            if skill not in matched:
-                matched.append(skill)
+        if match_score.look(terms.canonical(skill), rows)[0] == "found":
+            matched.append(skill)
         else:
             missing_raw.append(skill)
 
@@ -138,25 +136,3 @@ def analyze_skill_gap(
         summary=_summary(total, len(matched)),
     )
 
-
-def _contains(norm_resume: str, skill: str) -> bool:
-    """True if the (already normalized) skill phrase appears as a whole phrase.
-
-    Mirrors the logic in resume_parser so the gap analysis and the ATS scorer
-    agree on what counts as a match.
-    """
-    from app.services.resume_parser import _normalize
-
-    f = _normalize(skill)
-    if not f:
-        return False
-    return f" {f} " in f" {norm_resume} "
-
-
-def _has_skill(resume_norm: str, skill: str) -> bool:
-    # Membership via the same contiguous-phrase test the ATS uses, and also
-    # via the extracted canonical vocabulary aliases for extra robustness.
-    if _contains(resume_norm, skill):
-        return True
-    extracted = extract_skills_from_text(resume_norm)
-    return normalize_skill(skill) in extracted

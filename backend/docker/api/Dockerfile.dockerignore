@@ -1,0 +1,12 @@
+# Nothing enters the image unless it is named here. Secrets, uploads, tests and backups stay outside.
+*
+!app
+!alembic
+!alembic.ini
+!requirements.txt
+!docker/api/fetch_models.py
+!docker/api/constraints.txt
+app/uploads
+**/__pycache__
+**/*.pyc
+**/.env*

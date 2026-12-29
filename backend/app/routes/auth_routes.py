@@ -8,6 +8,7 @@ import random
 import secrets
 import hashlib
 import smtplib
+import ssl
 import logging
 import os
 from email.mime.text import MIMEText
@@ -17,8 +18,10 @@ from app.deps import get_db
 from app import models, schemas
 from app.utils import hash_password, verify_password
 from app.models import RoleEnum, EmailOTP, PasswordResetToken
-from app.auth import create_access_token, get_current_user, RoleChecker
-from app.config import load_env
+from app.auth import get_current_user, RoleChecker
+from app.routes import account_security
+from app.services.hiring import teams
+from app.config import load_env, production
 from app.rate_limit import client_ip, check_rate_limit, reset_rate_limit
 
 # Load .env variables (anchored to the project root)
@@ -88,6 +91,7 @@ class UserCreate(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    code: str | None = None
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -104,6 +108,11 @@ class ResetPasswordRequest(BaseModel):
 # ----------------------------
 # Email Sending Functions
 # ----------------------------
+
+def _for_visitors(detail: str) -> str:
+    """The server log has the cause. Visitors of a public website cannot act on it."""
+    return "The email could not be sent. Please try again in a few minutes." if production() else detail
+
 
 def send_email(
     receiver_email: str,
@@ -131,7 +140,7 @@ def send_email(
         logger.error(
             "Email send failed: EMAIL_ADDRESS or EMAIL_PASSWORD is not set in .env."
         )
-        raise HTTPException(status_code=500, detail=missing_config_detail)
+        raise HTTPException(status_code=500, detail=_for_visitors(missing_config_detail))
 
     msg = MIMEText(body)
     msg["Subject"] = subject
@@ -143,41 +152,40 @@ def send_email(
         logger.info("Connecting to %s:%s ...", SMTP_HOST, SMTP_PORT)
         server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30)
         server.ehlo()
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.ehlo()
         server.login(sender_email, sender_password)
         server.sendmail(sender_email, receiver_email, msg.as_string())
-        logger.info("Email sent to %s", receiver_email)
+        logger.info("Email sent")
     except smtplib.SMTPAuthenticationError as exc:
         logger.error(
-            "SMTP authentication failed for %s — "
+            "SMTP authentication failed — "
             "verify EMAIL_PASSWORD is a valid Gmail App Password "
             "(16-char, generated at myaccount.google.com/apppasswords). "
             "SMTP response: %s",
-            sender_email,
             exc.smtp_code,
         )
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}SMTP authentication failed. Check EMAIL_PASSWORD (use a Gmail App Password, not your account password).",
+            detail=_for_visitors(f"{failure_prefix}SMTP authentication failed. Check EMAIL_PASSWORD (use a Gmail App Password, not your account password)."),
         )
     except smtplib.SMTPConnectError as exc:
         logger.error("SMTP connection to %s:%s failed: %s", SMTP_HOST, SMTP_PORT, exc)
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}could not connect to SMTP server.",
+            detail=_for_visitors(f"{failure_prefix}could not connect to SMTP server."),
         )
     except smtplib.SMTPException as exc:
-        logger.error("SMTP error while sending email: %s", exc)
+        logger.error("SMTP delivery failed")
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}SMTP error.",
+            detail=_for_visitors(f"{failure_prefix}SMTP error."),
         )
     except OSError as exc:
         logger.error("Network error while sending email (check internet/firewall): %s", exc)
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}network error.",
+            detail=_for_visitors(f"{failure_prefix}network error."),
         )
     finally:
         if server is not None:
@@ -413,7 +421,7 @@ def login(
         )
 
     user = db.query(models.User).filter(models.User.email == request.email).first()
-    if not user:
+    if not user or getattr(user, "deleted_at", None) is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid email or password"
@@ -425,29 +433,31 @@ def login(
             detail="Invalid email or password"
         )
 
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is suspended. Contact support.")
+
+    security = getattr(user, "authenticator", None) or {}
+    if security.get("secret"):
+        if not request.code:
+            # Valid first factor only. No bearer token is issued here.
+            return {"requires_2fa": True}
+        previous = account_security.version(user)
+        db.refresh(user, with_for_update=True)
+        if (not user.is_active or previous != account_security.version(user)
+                or not verify_password(request.password, user.password)):
+            raise HTTPException(403, "Sign in again.")
+        account_security.consume(user, request.code)
+        token = account_security.session(user)
+        db.commit()
+    else:
+        token = account_security.session(user)
+
     # On successful login, clear the failed-attempts bucket for this caller.
     if RATE_LIMIT_ENABLED:
         reset_rate_limit(login_key)
 
-    # Create access token including email (sub), id, and role in the payload
-    access_token = create_access_token({
-        "sub": user.email,
-        "id": user.id,
-        "role": user.role.value,
-        "name": user.name
-    })
+    return token
 
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "role": user.role.value,
-        "name": user.name
-    }
-
-
-# ----------------------------
-# Forgot Password Route (issues a short-lived reset token)
-# ----------------------------
 
 @router.post("/forgot-password")
 def forgot_password(
@@ -581,7 +591,13 @@ def reset_password(
             detail="Password too long"
         )
 
+    db.refresh(user, with_for_update=True)
+    if getattr(user, "deleted_at", None) is not None:
+        raise HTTPException(400, "Invalid or expired reset token.")
     user.password = hashed_password
+    state = dict(getattr(user, "authenticator", None) or {})
+    state.pop("pending", None)
+    user.authenticator = {**state, "version": secrets.token_hex(16)}
 
     # Single-use: delete the token so it can never be reused.
     db.delete(token_row)
@@ -621,7 +637,7 @@ def get_company_data(
     if current_user.role == models.RoleEnum.company:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == current_user.id)
+            .filter(teams.mine(db, current_user))
             .first()
         )
         if company is None:

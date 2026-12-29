@@ -1,16 +1,23 @@
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from app.routes import account_settings as settings
+from fastapi import BackgroundTasks, APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload
 
 from app.deps import get_db
 from app.auth import get_current_user, RoleChecker
 from app import models, schemas
 from app.services.resume_parser import compute_match_score
 from app.services.skill_gap import analyze_skill_gap
+from app.services import match_score, semantic_matcher
+from app.services.match_score import job_text
 from app.services.semantic_matcher import compute_semantic_score
 from app.services.career_recommendations import generate_career_recommendations
-from app.services.resume_retriever import retrieve_chunks_for_job
+from app.services.resume_retriever import RetrievedChunk, retrieve_chunks_for_job
+from app.services.llm_client import LLMNotConfigured
 from app.services.notifications import create_notification
+from app.services import application_snapshot as snapshots, deadlines
+from app.services.hiring import invitations, teams, workflow
 
 router = APIRouter(prefix="/applications", tags=["applications"])
 
@@ -18,11 +25,12 @@ company_scoped = RoleChecker(["company", "admin"])
 any_auth = RoleChecker(["user", "company", "admin"])
 
 
-def _enrich(application: models.Application) -> schemas.ApplicationOut:
+def _enrich(application: models.Application, internal=False) -> schemas.ApplicationOut:
     job = application.job
     applicant = application.user
     return schemas.ApplicationOut(
         id=application.id,
+        hiring_stage=getattr(application, "hiring_stage", None) if internal else None,
         job_id=application.job_id,
         user_id=application.user_id,
         status=application.status,
@@ -31,10 +39,14 @@ def _enrich(application: models.Application) -> schemas.ApplicationOut:
         job_title=job.title if job else None,
         company_name=job.company.name if job and job.company else None,
         applicant_name=applicant.name if applicant else None,
-        applicant_email=applicant.email if applicant else None,
-        applicant_phone=applicant.phone if applicant else None,
-        applicant_skills=applicant.skills if applicant else None,
+        applicant_email=applicant.email if applicant and settings.visible(applicant) else None,
+        applicant_phone=applicant.phone if applicant and settings.visible(applicant) else None,
+        applicant_skills=applicant.skills if applicant and settings.visible(applicant) else None,
     )
+
+
+def _not_allowed(*args, **kwargs):
+    raise LLMNotConfigured("The candidate has not allowed AI for this request.")
 
 
 def _can_manage(db: Session, app_: models.Application, user: models.User) -> bool:
@@ -44,7 +56,7 @@ def _can_manage(db: Session, app_: models.Application, user: models.User) -> boo
     if user.role == models.RoleEnum.company:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == user.id)
+            .filter(teams.mine(db, user))
             .first()
         )
         return company is not None and app_.job.company_id == company.id
@@ -57,6 +69,7 @@ def create_application(
     payload: schemas.ApplicationCreate,
     current_user: models.User = Depends(RoleChecker(["user"])),
     db: Session = Depends(get_db),
+    tasks: BackgroundTasks = None,
 ):
     """Candidate applies to a job."""
     job = db.query(models.Job).filter(models.Job.id == payload.job_id).first()
@@ -64,6 +77,8 @@ def create_application(
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status != models.JobStatusEnum.open:
         raise HTTPException(status_code=400, detail="This job is no longer open")
+    if deadlines.passed(db, job):
+        raise HTTPException(status_code=400, detail="The application deadline for this job has passed")
 
     duplicate = (
         db.query(models.Application)
@@ -78,21 +93,25 @@ def create_application(
             status_code=409, detail="You have already applied to this job"
         )
 
-    # Compute the rule-based ATS match score from the candidate's most recent
-    # resume text compared against the job's required skills and description.
+    # Freeze the chosen resume, the job as it is now and every result. The ATS score
+    # keeps its existing formula. While the migration is pending only the score is stored.
+    snapshot = snapshots.prepare(db, current_user, job, payload.resume_version_id)
     match_score = None
-    resume = (
-        db.query(models.Resume)
-        .filter(models.Resume.user_id == current_user.id)
-        .order_by(models.Resume.uploaded_at.desc())
-        .first()
-    )
-    if resume is not None and resume.parsed_text:
-        match_score = compute_match_score(
-            resume.parsed_text,
-            job.skills or [],
-            job.description,
+    if snapshot is not None:
+        match_score = snapshot["analysis"]["ats"] if snapshot.get("analysis") else None
+    else:
+        resume = (
+            db.query(models.Resume)
+            .filter(models.Resume.user_id == current_user.id)
+            .order_by(models.Resume.uploaded_at.desc())
+            .first()
         )
+        if resume is not None and resume.parsed_text:
+            match_score = compute_match_score(
+                resume.parsed_text,
+                job.skills or [],
+                job.description,
+            )
 
     application = models.Application(
         job_id=job.id,
@@ -101,6 +120,20 @@ def create_application(
         match_score=match_score,
     )
     db.add(application)
+    try:
+        db.flush()
+    except IntegrityError:
+        # Two requests at once. The unique constraint keeps the first.
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="You have already applied to this job"
+        ) from None
+    if snapshot is not None:
+        snapshots.record(db, application, snapshot)
+    if teams.ready(db):
+        invitations.applied(db, application)
+        workflow.start(db, application)
+        workflow.arrived(db, application)
 
     # Notify the job's owning company that a candidate applied.
     company = (
@@ -118,6 +151,9 @@ def create_application(
             link="/company/applicants",
         )
 
+    if tasks and company:
+        settings.mail(tasks, company.user, "email_new_applicants", "New RecruitO application",
+                      "A candidate has applied. Sign in to review your applicants.")
     db.commit()
     db.refresh(application)
     return _enrich(application)
@@ -135,7 +171,7 @@ def list_applications(
     elif current_user.role == models.RoleEnum.company:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == current_user.id)
+            .filter(teams.mine(db, current_user))
             .first()
         )
         if company is None:
@@ -147,8 +183,48 @@ def list_applications(
     else:
         query = db.query(models.Application)
 
-    applications = query.order_by(models.Application.created_at.desc()).all()
-    return [_enrich(a) for a in applications]
+    applications = (
+        query.options(
+            joinedload(models.Application.user),
+            joinedload(models.Application.job).joinedload(models.Job.company),
+        )
+        .order_by(models.Application.created_at.desc())
+        .all()
+    )
+    return [_enrich(a, current_user.role == models.RoleEnum.company) for a in applications]
+
+
+@router.get("/matches", response_model=list[schemas.ApplicationMatchOut])
+def list_matches(
+    response: Response,
+    meaning: bool = False,
+    current_user: models.User = Depends(RoleChecker(["user"])),
+    db: Session = Depends(get_db),
+):
+    """How the candidate's resume fits every job they applied to, in one request.
+
+    The skills match needs no model and is ready at once. With `meaning` the
+    language model compares all texts in one batch, so the page asks for it
+    separately. Submitted copies are read, never changed.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    rows = snapshots.sources(db, current_user.id)
+    if meaning:
+        about = [job_text(r["title"], r["skills"], r["description"]) for r in rows]
+        usable = [n for n, r in enumerate(rows) if r["text"] and about[n]]
+        found = semantic_matcher.compute_many([(rows[n]["text"], about[n]) for n in usable])
+        scores = dict(zip(usable, found))
+    out = []
+    for n, r in enumerate(rows):
+        item = dict(application_id=r["id"], basis=r["basis"], has_resume=bool(r["text"]))
+        if meaning:
+            s = scores.get(n)
+            item.update(meaning_score=s.score if s else None, meaning_fallback=bool(s and s.used_fallback))
+        elif r["text"]:
+            report = match_score.report(r["text"], r["skills"], r["description"])
+            item.update(ats_score=report["score"], skills=report["skills"])
+        out.append(item)
+    return out
 
 
 @router.get("/{application_id}", response_model=schemas.ApplicationOut)
@@ -169,7 +245,26 @@ def get_application(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this application",
         )
-    return _enrich(app_)
+    return _enrich(app_, current_user.role == models.RoleEnum.company)
+
+
+@router.get("/{application_id}/submission")
+def get_application_submission(
+    application_id: int,
+    response: Response,
+    current_user: models.User = Depends(any_auth),
+    db: Session = Depends(get_db),
+):
+    """The resume, job description and results exactly as submitted."""
+    response.headers["Cache-Control"] = "private, no-store"
+    app_ = db.get(models.Application, application_id)
+    if app_ is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
+    if not _can_manage(db, app_, current_user):
+        raise HTTPException(403, "You do not have access to this application")
+    return snapshots.view(db, app_)
 
 
 @router.get("/{application_id}/skill-gap", response_model=schemas.SkillGapReport)
@@ -192,24 +287,27 @@ def get_application_skill_gap(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this application",
         )
 
-    resume = (
-        db.query(models.Resume)
-        .filter(models.Resume.user_id == app_.user_id)
-        .order_by(models.Resume.uploaded_at.desc())
-        .first()
-    )
-    if resume is None or not resume.parsed_text:
+    snap, resume_text, resume, note = snapshots.current(db, app_)
+    if not resume_text:
         raise HTTPException(
             status_code=404, detail="No resume available for skill gap analysis"
         )
 
-    report = analyze_skill_gap(resume.parsed_text, app_.job.skills or [], app_.job.description)
+    if snap:
+        return schemas.SkillGapReport(
+            application_id=app_.id, job_id=app_.job_id, job_title=snap.job_title,
+            company_name=snap.company, basis="submitted", basis_note=note,
+            **snap.analysis["gap"],
+        )
+    report = analyze_skill_gap(resume_text, app_.job.skills or [], app_.job.description)
 
     return schemas.SkillGapReport(
         application_id=app_.id,
@@ -228,6 +326,8 @@ def get_application_skill_gap(
         missing_count=report.missing_count,
         coverage_percent=report.coverage_percent,
         summary=report.summary,
+        basis="current",
+        basis_note=note,
     )
 
 
@@ -251,24 +351,33 @@ def get_application_semantic_match(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this application",
         )
 
-    resume = (
-        db.query(models.Resume)
-        .filter(models.Resume.user_id == app_.user_id)
-        .order_by(models.Resume.uploaded_at.desc())
-        .first()
-    )
-    if resume is None or not resume.parsed_text:
+    snap, resume_text, resume, note = snapshots.current(db, app_)
+    if not resume_text:
         raise HTTPException(
             status_code=404, detail="No resume available for semantic matching"
         )
 
-    result = compute_semantic_score(resume.parsed_text, app_.job.description)
+    if snap:
+        frozen = snap.analysis["semantic"]
+        return schemas.SemanticMatchOut(
+            application_id=app_.id, job_id=app_.job_id, job_title=snap.job_title,
+            company_name=snap.company, candidate_name=app_.user.name if app_.user else None,
+            match_score=app_.match_score, semantic_score=frozen["score"],
+            cosine_similarity=frozen["cosine_similarity"], embedding_model=frozen["embedding_model"],
+            used_fallback=frozen["used_fallback"], explanation=frozen["explanation"],
+            basis="submitted", basis_note=note,
+        )
+    result = compute_semantic_score(
+        resume_text, job_text(app_.job.title, app_.job.skills, app_.job.description)
+    )
 
     return schemas.SemanticMatchOut(
         application_id=app_.id,
@@ -284,6 +393,8 @@ def get_application_semantic_match(
         embedding_model=result.embedding_model,
         used_fallback=result.used_fallback,
         explanation=result.explanation,
+        basis="current",
+        basis_note=note,
     )
 
 
@@ -307,23 +418,28 @@ def get_application_retrieved_chunks(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this application",
         )
 
-    resume = (
-        db.query(models.Resume)
-        .filter(models.Resume.user_id == app_.user_id)
-        .order_by(models.Resume.uploaded_at.desc())
-        .first()
-    )
-    if resume is None or not resume.parsed_text:
+    snap, resume_text, resume, note = snapshots.current(db, app_)
+    if not resume_text:
         raise HTTPException(
             status_code=404, detail="No resume available for retrieval"
         )
 
+    if snap:
+        frozen = snap.analysis["retrieved"]
+        return schemas.RetrievedChunksOut(
+            application_id=app_.id, job_id=app_.job_id, job_title=snap.job_title,
+            company_name=snap.company, model_used=frozen["model"],
+            used_fallback=frozen["fallback"], chunks=frozen["chunks"],
+            basis="submitted", basis_note=note,
+        )
     chunks, model_used, used_fallback = retrieve_chunks_for_job(
         db, resume, app_.job.description or ""
     )
@@ -347,12 +463,15 @@ def get_application_retrieved_chunks(
             )
             for c in chunks
         ],
+        basis="current",
+        basis_note=note,
     )
 
 
 @router.get("/{application_id}/career-recommendations", response_model=schemas.CareerRecommendationsOut)
 def get_career_recommendations(
     application_id: int,
+    allow_ai: bool = False,
     current_user: models.User = Depends(any_auth),
     db: Session = Depends(get_db),
 ):
@@ -375,51 +494,59 @@ def get_career_recommendations(
     )
     if app_ is None:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == models.RoleEnum.company and not settings.visible(app_.user):
+        raise HTTPException(403, "Candidate profile sharing is disabled.")
     if not _can_manage(db, app_, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this application",
         )
 
-    resume = (
-        db.query(models.Resume)
-        .filter(models.Resume.user_id == app_.user_id)
-        .order_by(models.Resume.uploaded_at.desc())
-        .first()
-    )
-    if resume is None or not resume.parsed_text:
+    snap, resume_text, resume, note = snapshots.current(db, app_)
+    if not resume_text:
         raise HTTPException(
             status_code=404, detail="No resume available for career recommendations"
         )
 
-    semantic_score = None
-    if app_.job.description:
-        semantic_score = compute_semantic_score(
-            resume.parsed_text, app_.job.description
-        ).score
+    if snap:
+        skills, description, title = snap.skills, snap.description, snap.job_title
+        semantic_score = snap.analysis["semantic"]["score"]
+        retrieved_chunks = [RetrievedChunk(**c) for c in snap.analysis["retrieved"]["chunks"]]
+    else:
+        skills, description, title = app_.job.skills or [], app_.job.description, app_.job.title
+        about = job_text(title, skills, description)
+        semantic_score = compute_semantic_score(resume_text, about).score if about else None
+        retrieved_chunks, _, _ = retrieve_chunks_for_job(db, resume, description or "")
 
-    retrieved_chunks, _, _ = retrieve_chunks_for_job(
-        db, resume, app_.job.description or ""
-    )
-
+    # The same figure as on the page, also for applications scored by an older formula.
+    ats = compute_match_score(resume_text, skills, description)
+    # Resume text goes to the AI provider only when the candidate asks for that.
+    allowed = allow_ai and current_user.id == app_.user_id
     plan = generate_career_recommendations(
-        resume_text=resume.parsed_text,
-        job_skills=app_.job.skills or [],
-        job_description=app_.job.description,
-        job_title=app_.job.title if app_.job else None,
-        ats_score=app_.match_score,
+        resume_text=resume_text,
+        job_skills=skills,
+        job_description=description,
+        job_title=title,
+        ats_score=ats,
         semantic_score=semantic_score,
         retrieved_chunks=retrieved_chunks,
+        **({} if allowed else {"llm_call": _not_allowed}),
     )
+    if not allowed:
+        plan["notice"] = (
+            "Built-in recommendations. Resume text is sent to an AI service only "
+            "when the candidate allows it."
+        )
 
     return schemas.CareerRecommendationsOut(
         application_id=app_.id,
         job_id=app_.job_id,
-        job_title=app_.job.title if app_.job else None,
+        job_title=title,
         company_name=(
-            app_.job.company.name if app_.job and app_.job.company else None
+            snap.company if snap
+            else app_.job.company.name if app_.job.company else None
         ),
-        ats_score=app_.match_score,
+        ats_score=ats,
         semantic_score=semantic_score,
         matched_skills=plan.get("matched_skills", []),
         missing_skills=plan.get("missing_skills", []),
@@ -440,6 +567,7 @@ def update_application(
     payload: schemas.ApplicationUpdate,
     current_user: models.User = Depends(any_auth),
     db: Session = Depends(get_db),
+    tasks: BackgroundTasks = None,
 ):
     app_ = (
         db.query(models.Application)
@@ -464,7 +592,15 @@ def update_application(
             detail="Candidates may only withdraw their own application",
         )
 
+    if tasks and app_.status != payload.status and current_user.role != models.RoleEnum.user:
+        settings.mail(tasks, app_.user, "email_notifications", "RecruitO application update",
+                      "An application status changed. Sign in to review the update.")
+    if app_.status != payload.status:
+        if current_user.role == models.RoleEnum.user:
+            workflow.withdrawn(db, app_, current_user)
+        else:
+            workflow.legacy(db, app_, payload.status, current_user.id)
     app_.status = payload.status
     db.commit()
     db.refresh(app_)
-    return _enrich(app_)
+    return _enrich(app_, current_user.role == models.RoleEnum.company)

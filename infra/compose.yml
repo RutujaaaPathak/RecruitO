@@ -1,0 +1,112 @@
+# RecruitO optional infrastructure. PostgreSQL, the API and the website keep running on Windows as before.
+#
+#   minimal       Redis only: shared rate limits and cache, code still runs in the API's own pool
+#   distributed   Redis and code workers
+#   monitoring    Prometheus and Grafana
+#   performance   Redis and workers for measurements, always under another project name and database
+#
+# Use infra/start.ps1 and infra/stop.ps1. They create the passwords and pass the database address in memory.
+# Every port is published on 127.0.0.1 only.
+name: recruito-infra
+
+x-common: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging: {driver: json-file, options: {max-size: 5m, max-file: "3"}}
+
+services:
+  redis:
+    <<: *common
+    image: redis:7.4-alpine
+    profiles: [minimal, distributed, performance]
+    user: "999:1000"
+    read_only: true
+    environment: {REDIS_PASSWORD: "${REDIS_PASSWORD:?Run infra/start.ps1}"}
+    # Nothing here must survive: work waits in PostgreSQL. Only entries with a lifetime may be evicted, so never a queue.
+    command: ["sh", "-c", "exec redis-server --save '' --appendonly no --maxmemory 96mb --maxmemory-policy volatile-lru --requirepass \"$$REDIS_PASSWORD\""]
+    ports: ["127.0.0.1:${REDIS_PORT:-6380}:6379"]
+    tmpfs: ["/data:size=16m"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 160m
+    cpus: 0.5
+    pids_limit: 64
+
+  worker:
+    <<: *common
+    image: recruito-worker:latest
+    build: {context: ../backend, dockerfile: docker/worker/Dockerfile}
+    profiles: [distributed, performance]
+    depends_on: {redis: {condition: service_healthy}}
+    read_only: true
+    group_add: ["0"]            # The Docker socket belongs to root:root in Docker Desktop.
+    environment:
+      DATABASE_URL: "${WORKER_DATABASE_URL:?Run infra/start.ps1}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379/0"
+      RECRUITO_EXECUTION: distributed
+      RECRUITO_CLASSES: "${WORKER_CLASSES:-official,practice}"
+      RECRUITO_LEASE_SECONDS: "${RECRUITO_LEASE_SECONDS:-30}"
+      RECRUITO_ALIVE_FILE: /tmp/alive
+      RECRUITO_LOG: json
+      WORKER_SLOTS: "${WORKER_SLOTS:-2}"
+      CODE_RUNNER_AUTO_BUILD: "0"
+      CODE_RUNNER_IMAGE: "${CODE_RUNNER_IMAGE:-recruito-code-runner:latest}"
+      CODE_RUNNER_VOLUME: "${COMPOSE_PROJECT_NAME}-exchange"
+      CODE_RUNNER_GROUP: "${COMPOSE_PROJECT_NAME}"
+    volumes:
+      # Trusted worker only. Sandboxes get neither the socket nor this whole folder.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - exchange:/exchange
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    tmpfs: ["/tmp:size=32m"]
+    stop_grace_period: 120s
+    mem_limit: 384m
+    cpus: 1.5
+    pids_limit: 256
+
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=512MB"]
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    secrets: [metrics]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck: {test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"], interval: 15s, timeout: 3s, retries: 5}
+    mem_limit: 256m
+    cpus: 0.5
+
+  grafana:
+    <<: *common
+    image: grafana/grafana:12.1.1
+    profiles: [monitoring]
+    depends_on: {prometheus: {condition: service_healthy}}
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:?Run infra/start.ps1}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3001}:3000"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    healthcheck: {test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"], interval: 15s, timeout: 3s, retries: 8}
+    mem_limit: 320m
+    cpus: 0.5
+
+secrets:
+  metrics: {environment: RECRUITO_METRICS_TOKEN}
+
+volumes:
+  exchange: {name: "${COMPOSE_PROJECT_NAME}-exchange"}
+  prometheus:
+  grafana:

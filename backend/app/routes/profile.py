@@ -7,6 +7,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 
+from app.rate_limit import check_cost
 from app.deps import get_db
 from app.auth import get_current_user, RoleChecker
 from app import models, schemas
@@ -16,6 +17,7 @@ from app.services.resume_parser import (
     extract_text_from_bytes,
 )
 from app.services.resume_retriever import index_resume_chunks
+from app.services import resume_versions
 
 router = APIRouter(tags=["profile"])
 
@@ -77,6 +79,7 @@ def upload_resume(
     db: Session = Depends(get_db),
 ):
     """Candidate uploads a resume file. Newest upload replaces older scans."""
+    check_cost("resume", current_user.id)
     original_filename = file.filename or "resume"
     extension = original_filename.rsplit(".", 1)[-1].lower() if "." in original_filename else ""
     if extension not in ALLOWED_EXTENSIONS:
@@ -85,7 +88,7 @@ def upload_resume(
             detail=f"Unsupported file type. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
 
-    content = file.file.read()
+    content = file.file.read(MAX_FILE_BYTES + 1)
     if len(content) > MAX_FILE_BYTES:
         raise HTTPException(
             status_code=400,
@@ -123,6 +126,7 @@ def upload_resume(
         logging.getLogger("recruito").warning(
             "Resume indexing failed (chunks skipped): %s", exc
         )
+    resume_versions.uploaded(db, current_user.id, resume, content)
     db.commit()
     db.refresh(resume)
     return resume
@@ -155,7 +159,10 @@ def delete_resume(
     if resume is None:
         raise HTTPException(status_code=404, detail="No resume uploaded yet")
 
-    _delete_resume_file(resume)
+    # Submitted applications keep their own copy of the text.
+    path = resume.stored_path
+    resume_versions.upload_removed(db, current_user.id, resume.id)
     db.delete(resume)
     db.commit()
+    _delete_resume_file(models.Resume(stored_path=path))
     return None

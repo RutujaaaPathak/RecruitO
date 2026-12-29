@@ -1,3 +1,5 @@
+import { wantedResult } from "./practice/data";
+import { apiDate } from "@/lib/datetime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -142,7 +144,7 @@ function errMessage(e: unknown, fallback: string): string {
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, {
+  return apiDate(iso).toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -161,15 +163,15 @@ function formatTime(totalSeconds: number): string {
 }
 
 function percentageColor(pct: number): string {
-  if (pct >= 80) return "text-emerald-400";
-  if (pct >= 60) return "text-yellow-400";
-  return "text-red-400";
+  if (pct >= 80) return "text-good";
+  if (pct >= 60) return "text-warn";
+  return "text-bad";
 }
 
 function barFill(pct: number): string {
-  if (pct >= 80) return "#34d399";
-  if (pct >= 60) return "#fbbf24";
-  return "#f87171";
+  if (pct >= 80) return "var(--rc-good)";
+  if (pct >= 60) return "var(--rc-warn)";
+  return "var(--rc-bad)";
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +264,11 @@ export default function MCQAssessment() {
         setApps(appsData);
         setAssessments(assessmentsData);
 
+        const wanted = wantedResult();
+        if (assessmentsData.some((a) => a.id === wanted)) {
+          await openAssessment(wanted);
+          return;
+        }
         const inProgress = assessmentsData.filter(
           (a) => a.status === "in_progress"
         );
@@ -441,7 +448,7 @@ export default function MCQAssessment() {
 
     const tick = (): void => {
       const remaining = Math.floor(
-        (new Date(detail.expires_at as string).getTime() - Date.now()) / 1000
+        (apiDate(detail.expires_at).getTime() - Date.now()) / 1000
       );
       setTimerLeft(remaining);
       if (remaining <= 0 && !submittingRef.current) {
@@ -496,7 +503,7 @@ export default function MCQAssessment() {
   // -------------------------------------------------------------------------
 
   const ErrorBanner = ({ message }: { message: string }) => (
-    <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+    <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
       {message}
     </div>
   );
@@ -504,7 +511,7 @@ export default function MCQAssessment() {
   const backButton = (label: string) => (
     <button
       onClick={() => void backToHome()}
-      className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
+      className="flex items-center gap-2 text-faint hover:text-ink text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
     </button>
@@ -518,11 +525,11 @@ export default function MCQAssessment() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-4xl font-bold flex items-center gap-3">
-            <ClipboardList size={32} className="text-violet-400" />
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+            <ClipboardList size={24} className="text-brand-ink" />
             MCQ Assessment
           </h1>
-          <p className="text-white/50 mt-2">
+          <p className="text-faint mt-2">
             Take a timed, 20-question multiple-choice test for the roles you've
             applied to. Correct answers stay hidden until you submit.
           </p>
@@ -534,25 +541,25 @@ export default function MCQAssessment() {
 
       {/* IN-PROGRESS */}
       {inProgressAssessments.length > 0 && (
-        <div className="p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
-          <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-            <Clock size={18} className="text-violet-300" /> In progress
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-panel">
+          <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+            <Clock size={18} className="text-brand-ink" /> In progress
           </h2>
           <div className="space-y-3">
             {inProgressAssessments.map((a) => (
               <div
                 key={a.id}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">{a.job_title || "Role"}</p>
-                  <p className="text-white/50 text-sm">
+                  <p className="text-faint text-sm">
                     {a.company_name || "Company"}{" "}
-                    <span className="text-white/30">
+                    <span className="text-faint">
                       • {a.time_limit_minutes} min limit
                     </span>
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {a.answered_count} of {a.total_questions} answered • started{" "}
                     {formatDate(a.started_at)}
                   </p>
@@ -560,7 +567,7 @@ export default function MCQAssessment() {
                 <Button
                   onClick={() => void resumeAssessment(a.id)}
                   disabled={resumingId === a.id}
-                  className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                  className="bg-brand hover:bg-brand-hover text-on-brand"
                 >
                   {resumingId === a.id ? (
                     <Loader2 size={16} className="animate-spin" />
@@ -577,9 +584,9 @@ export default function MCQAssessment() {
 
       {/* APPLICATIONS */}
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Pick an application</h2>
+        <h2 className="text-lg font-semibold mb-4">Pick an application</h2>
         {apps.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             You don't have any applications yet. Apply to a job first so you
             can take an assessment for it.
           </p>
@@ -594,30 +601,30 @@ export default function MCQAssessment() {
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: index * 0.05 }}
-                  className="p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition flex flex-col gap-3"
+                  className="p-6 rounded-xl bg-surface border border-line hover:bg-sunken transition flex flex-col gap-3"
                 >
                   <div>
                     <h3 className="text-lg font-semibold">
                       {app.job_title || "Role"}
                     </h3>
-                    <p className="text-white/60 text-sm">
+                    <p className="text-soft text-sm">
                       {app.company_name || "Company"}
                     </p>
-                    <p className="text-white/40 text-xs mt-1">
+                    <p className="text-faint text-xs mt-1">
                       Applied {formatDate(app.created_at)}
                       {app.match_score != null ? ` • ATS ${app.match_score}%` : ""}
                     </p>
                   </div>
                   {inProgress ? (
                     <div className="flex items-center justify-between mt-auto">
-                      <span className="text-xs text-violet-300 flex items-center gap-1.5">
+                      <span className="text-xs text-brand-ink flex items-center gap-1.5">
                         <Clock size={12} /> In progress
                       </span>
                       <Button
                         size="sm"
                         onClick={() => void resumeAssessment(inProgress.id)}
                         disabled={resumingId === inProgress.id}
-                        className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                        className="bg-brand hover:bg-brand-hover text-on-brand"
                       >
                         {resumingId === inProgress.id ? (
                           <Loader2 size={14} className="animate-spin" />
@@ -632,7 +639,7 @@ export default function MCQAssessment() {
                       size="sm"
                       onClick={() => void startAssessment(app.id)}
                       disabled={isStarting}
-                      className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto"
+                      className="bg-brand hover:bg-brand-hover text-on-brand mt-auto"
                     >
                       {isStarting ? (
                         <Loader2 size={14} className="animate-spin" />
@@ -651,9 +658,9 @@ export default function MCQAssessment() {
 
       {/* PAST ATTEMPTS */}
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Previous attempts</h2>
+        <h2 className="text-lg font-semibold mb-4">Previous attempts</h2>
         {completedAssessments.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             No completed assessments yet. Your results will appear here.
           </p>
         ) : (
@@ -663,16 +670,16 @@ export default function MCQAssessment() {
                 key={a.id}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">
                     {a.job_title || "Role"}
-                    <span className="ml-2 text-white/40 text-sm font-normal">
+                    <span className="ml-2 text-faint text-sm font-normal">
                       {a.company_name || "Company"}
                     </span>
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {a.total_questions} questions • completed{" "}
                     {formatDate(a.completed_at)}
                   </p>
@@ -687,7 +694,7 @@ export default function MCQAssessment() {
                       >
                         {a.percentage}%
                       </span>
-                      <span className="block text-[11px] text-white/40 uppercase tracking-wider">
+                      <span className="block text-xs text-faint">
                         {a.passed ? "Passed" : "Failed"}
                       </span>
                     </div>
@@ -696,7 +703,7 @@ export default function MCQAssessment() {
                     size="sm"
                     onClick={() => void viewResult(a)}
                     disabled={viewingId === a.id}
-                    className="bg-white/10 text-white hover:bg-white/20"
+                    className="border border-line-strong bg-surface text-ink hover:bg-sunken"
                   >
                     {viewingId === a.id ? (
                       <Loader2 size={14} className="animate-spin" />
@@ -709,7 +716,7 @@ export default function MCQAssessment() {
                     onClick={() => void deleteAssessment(a)}
                     disabled={deletingId === a.id}
                     title="Delete assessment"
-                    className="text-white/40 hover:text-red-400 transition disabled:opacity-50"
+                    className="text-faint hover:text-bad transition disabled:opacity-50"
                   >
                     {deletingId === a.id ? (
                       <Loader2 size={15} className="animate-spin" />
@@ -730,7 +737,7 @@ export default function MCQAssessment() {
     if (!detail || !currentQuestion) {
       return (
         <div className="space-y-8">
-          <h1 className="text-4xl font-bold">MCQ Assessment</h1>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold">MCQ Assessment</h1>
           <ErrorBanner message="Could not load the current assessment." />
         </div>
       );
@@ -750,11 +757,11 @@ export default function MCQAssessment() {
           <span
             className={`flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border ${
               timerDanger
-                ? "bg-red-500/15 border-red-500/30 text-red-300"
-                : "bg-white/10 border-white/10 text-white/70"
+                ? "bg-bad-tint border-bad/25 text-bad"
+                : "bg-sunken border-line text-soft"
             }`}
           >
-            <Clock size={13} className="text-yellow-400" />
+            <Clock size={13} className="text-warn" />
             {timerLeft != null ? formatTime(timerLeft) : "—"}
             {submitting ? (
               <Loader2 size={13} className="animate-spin" />
@@ -764,29 +771,29 @@ export default function MCQAssessment() {
 
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">{detail.job_title || "Role"}</h1>
-            <p className="text-white/50 mt-1">
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold">{detail.job_title || "Role"}</h1>
+            <p className="text-faint mt-1">
               {detail.company_name || "Company"} •{" "}
               {detail.time_limit_minutes} minute timer
             </p>
           </div>
-          <span className="text-sm text-white/60">
-            Question <span className="text-white font-semibold">{qNumber}</span>{" "}
+          <span className="text-sm text-soft">
+            Question <span className="text-ink font-semibold">{qNumber}</span>{" "}
             of {detail.total_questions}
           </span>
         </div>
 
         {/* Progress bar */}
         <div>
-          <div className="flex items-center justify-between text-xs text-white/50 mb-1.5">
+          <div className="flex items-center justify-between text-xs text-faint mb-1.5">
             <span>
               {localAnswered} of {detail.total_questions} answered
             </span>
             <span>{Math.round(progress)}%</span>
           </div>
-          <div className="h-2.5 w-full bg-white/10 rounded-full overflow-hidden">
+          <div className="h-2.5 w-full bg-sunken rounded-full overflow-hidden">
             <motion.div
-              className="h-2.5 rounded-full bg-gradient-to-r from-violet-500 to-blue-500"
+              className="h-2.5 rounded-full bg-brand"
               initial={{ width: 0 }}
               animate={{ width: `${progress}%` }}
               transition={{ duration: 0.5 }}
@@ -797,7 +804,7 @@ export default function MCQAssessment() {
         {actionError && <ErrorBanner message={actionError} />}
 
         {timerDanger && !submitting && (
-          <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-300 text-sm">
+          <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
             Less than a minute left — your answers will be auto-submitted when
             the timer runs out.
           </div>
@@ -808,26 +815,26 @@ export default function MCQAssessment() {
           key={currentQuestion.question_index}
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-6 rounded-2xl bg-white/5 border border-white/10"
+          className="p-6 rounded-xl bg-surface border border-line"
         >
           <div className="flex flex-wrap items-center gap-2 mb-4">
-            <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
+            <span className="text-xs px-2.5 py-1 rounded-full bg-brand-tint text-brand-ink">
               {categoryLabel(currentQuestion.category)}
             </span>
             {currentQuestion.generated_by === "fallback" && (
-              <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-yellow-500/15 text-yellow-300">
+              <span className="text-xs px-2.5 py-1 rounded-full bg-warn-tint text-warn">
                 Fallback question
               </span>
             )}
           </div>
 
-          <h2 className="text-xl leading-relaxed font-medium flex gap-3">
-            <HelpCircle size={22} className="text-violet-400 shrink-0 mt-1" />
+          <h2 className="text-lg leading-relaxed font-medium flex gap-3">
+            <HelpCircle size={22} className="text-brand-ink shrink-0 mt-1" />
             <span>{currentQuestion.question_text}</span>
           </h2>
 
           {currentQuestion.notice && (
-            <p className="mt-3 text-yellow-400/90 text-xs">
+            <p className="mt-3 text-warn text-xs">
               {currentQuestion.notice}
             </p>
           )}
@@ -847,28 +854,28 @@ export default function MCQAssessment() {
                     }))
                   }
                   disabled={submitting || saving}
-                  className={`w-full text-left p-4 rounded-xl border transition flex items-start gap-3 ${
+                  className={`w-full text-left p-4 rounded-lg border transition flex items-start gap-3 ${
                     isSelected
-                      ? "bg-violet-500/15 border-violet-500/40"
-                      : "bg-white/5 border-white/10 hover:bg-white/10"
+                      ? "bg-brand-tint border-brand/30"
+                      : "bg-surface border-line hover:bg-sunken"
                   }`}
                 >
                   <span
                     className={`shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold border ${
                       isSelected
-                        ? "bg-violet-500 text-white border-violet-400"
-                        : "border-white/20 text-white/50"
+                        ? "bg-brand text-on-brand border-brand"
+                        : "border-line-strong text-faint"
                     }`}
                   >
                     {OPTION_LETTERS[optionIndex]}
                   </span>
-                  <span className="text-white/85 leading-relaxed">
+                  <span className="text-ink leading-relaxed">
                     {option}
                   </span>
                   {isSelected && (
                     <CheckCircle2
                       size={18}
-                      className="ml-auto shrink-0 text-violet-400 mt-0.5"
+                      className="ml-auto shrink-0 text-brand-ink mt-0.5"
                     />
                   )}
                 </button>
@@ -876,7 +883,7 @@ export default function MCQAssessment() {
             })}
           </div>
 
-          <p className="mt-4 text-xs text-white/35">
+          <p className="mt-4 text-xs text-faint">
             {selected !== undefined
               ? `Selected ${OPTION_LETTERS[selected]} — you can change your answer before submitting`
               : "Correct answers are never shown during the test."}
@@ -889,7 +896,7 @@ export default function MCQAssessment() {
             variant="outline"
             onClick={() => void goTo(currentIndex - 1)}
             disabled={isFirst || saving || submitting}
-            className="border-white/15 text-white/70 hover:bg-white/5"
+            className="border-line-strong text-soft hover:bg-sunken"
           >
             <ChevronLeft size={16} />
             {saving ? (
@@ -903,7 +910,7 @@ export default function MCQAssessment() {
               <Button
                 onClick={() => void goTo(currentIndex + 1)}
                 disabled={saving || submitting}
-                className="bg-white/10 text-white hover:bg-white/15"
+                className="border border-line-strong bg-surface text-ink hover:bg-sunken"
               >
                 Next
                 <ChevronRight size={16} />
@@ -912,7 +919,7 @@ export default function MCQAssessment() {
             <Button
               onClick={() => void submitTest(false)}
               disabled={submitting || saving || timerLeft === 0}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {submitting ? (
                 <>
@@ -939,7 +946,7 @@ export default function MCQAssessment() {
           {backButton("Back")}
           <Button
             onClick={() => void backToHome()}
-            className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            className="bg-brand hover:bg-brand-hover text-on-brand"
           >
             <RotateCcw size={16} /> Start New Assessment
           </Button>
@@ -947,26 +954,26 @@ export default function MCQAssessment() {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold flex items-center gap-3">
-              <Trophy size={32} className="text-yellow-400" /> Assessment Result
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+              <Trophy size={24} className="text-warn" /> Assessment Result
             </h1>
-            <p className="text-white/50 mt-2">
+            <p className="text-faint mt-2">
               {detail?.job_title || "Role"} · {detail?.company_name || "Company"}
             </p>
           </div>
           {res && (
             <div className="text-right">
-              <span className="text-white/50 text-sm block">
+              <span className="text-faint text-sm block">
                 Score {res.score}/{res.total}
               </span>
-              <span className={`text-5xl font-bold ${percentageColor(res.percentage)}`}>
+              <span className={`text-4xl font-bold ${percentageColor(res.percentage)}`}>
                 {res.percentage}%
               </span>
               <span
                 className={`block mt-1 text-xs px-3 py-1 rounded-full inline-flex items-center gap-1.5 ${
                   res.passed
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-red-500/15 text-red-300"
+                    ? "bg-good-tint text-good"
+                    : "bg-bad-tint text-bad"
                 }`}
               >
                 {res.passed ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
@@ -985,13 +992,13 @@ export default function MCQAssessment() {
             className="space-y-6"
           >
             {res.expired && (
-              <div className="p-4 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm">
+              <div className="p-4 rounded-lg bg-warn-tint border border-warn/25 text-warn text-sm">
                 The timer ran out, so this attempt was auto-submitted. Answers
                 saved before the deadline were scored.
               </div>
             )}
             {res.used_fallback && (
-              <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
+              <div className="p-4 rounded-lg bg-sunken border border-line text-soft text-sm">
                 {res.generated_by === "llm"
                   ? "This assessment was generated by the AI model."
                   : "These questions came from the fallback question bank because the AI service was unavailable."}
@@ -1001,27 +1008,27 @@ export default function MCQAssessment() {
 
             {/* Stat cards */}
             <div className="grid sm:grid-cols-3 gap-4">
-              <div className="p-5 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
-                <p className="text-[11px] uppercase tracking-wider text-emerald-300 mb-1 flex items-center gap-1.5">
+              <div className="p-5 rounded-xl bg-good-tint border border-good/25">
+                <p className="text-xs text-good mb-1 flex items-center gap-1.5">
                   <CheckCircle2 size={13} /> Correct
                 </p>
-                <p className="text-3xl font-bold text-emerald-400">
+                <p className="text-3xl font-bold text-good">
                   {res.correct_count}
                 </p>
               </div>
-              <div className="p-5 rounded-2xl bg-red-500/5 border border-red-500/20">
-                <p className="text-[11px] uppercase tracking-wider text-red-300 mb-1 flex items-center gap-1.5">
+              <div className="p-5 rounded-xl bg-bad-tint border border-bad/25">
+                <p className="text-xs text-bad mb-1 flex items-center gap-1.5">
                   <XCircle size={13} /> Incorrect
                 </p>
-                <p className="text-3xl font-bold text-red-400">
+                <p className="text-3xl font-bold text-bad">
                   {res.incorrect_count}
                 </p>
               </div>
-              <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
-                <p className="text-[11px] uppercase tracking-wider text-white/40 mb-1 flex items-center gap-1.5">
+              <div className="p-5 rounded-xl bg-surface border border-line">
+                <p className="text-xs text-faint mb-1 flex items-center gap-1.5">
                   <Clock size={13} /> Unanswered
                 </p>
-                <p className="text-3xl font-bold text-white/70">
+                <p className="text-3xl font-bold text-soft">
                   {res.unanswered_count}
                 </p>
               </div>
@@ -1029,7 +1036,7 @@ export default function MCQAssessment() {
 
             {/* Category-wise performance */}
             {res.category_performance.length > 0 ? (
-              <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-6 rounded-xl bg-surface border border-line">
                 <h2 className="text-lg font-semibold mb-4">
                   Performance by category
                 </h2>
@@ -1038,30 +1045,30 @@ export default function MCQAssessment() {
                     <BarChart data={res.category_performance}>
                       <CartesianGrid
                         strokeDasharray="3 3"
-                        stroke="rgba(255,255,255,0.08)"
+                        stroke="var(--rc-line)"
                       />
                       <XAxis
                         dataKey="category"
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="var(--rc-line-strong)"
+                        tick={{ fill: "var(--rc-soft)", fontSize: 12 }}
                         tickFormatter={(value) => categoryLabel(String(value))}
                         interval={0}
                       />
                       <YAxis
                         domain={[0, 100]}
                         unit="%"
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="var(--rc-line-strong)"
+                        tick={{ fill: "var(--rc-soft)", fontSize: 12 }}
                       />
                       <Tooltip
-                        cursor={{ fill: "rgba(255,255,255,0.05)" }}
+                        cursor={{ fill: "var(--rc-sunken)" }}
                         contentStyle={{
-                          backgroundColor: "#1e293b",
-                          border: "1px solid rgba(255,255,255,0.1)",
+                          backgroundColor: "var(--rc-surface)",
+                          border: "1px solid var(--rc-line-strong)",
                           borderRadius: 12,
-                          color: "#f1f5f9",
+                          color: "var(--rc-ink)",
                         }}
-                        labelStyle={{ color: "#cbd5e1" }}
+                        labelStyle={{ color: "var(--rc-soft)" }}
                         formatter={(value) => [
                           `${value ?? 0}%`,
                           "Correct",
@@ -1084,7 +1091,7 @@ export default function MCQAssessment() {
                 </div>
               </div>
             ) : (
-              <p className="text-white/50">
+              <p className="text-faint">
                 No questions were answered, so no category breakdown is
                 available.
               </p>
@@ -1093,7 +1100,7 @@ export default function MCQAssessment() {
             <div className="flex flex-wrap justify-end">
               <Button
                 onClick={() => void backToHome()}
-                className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                className="bg-brand hover:bg-brand-hover text-on-brand"
               >
                 <RotateCcw size={16} /> Start New Assessment
               </Button>
@@ -1110,7 +1117,7 @@ export default function MCQAssessment() {
 
   if (view === "loading") {
     return (
-      <div className="flex items-center gap-3 text-white/60 py-16">
+      <div className="flex items-center gap-3 text-soft py-16">
         <Loader2 size={20} className="animate-spin" />
         Loading your assessments...
       </div>

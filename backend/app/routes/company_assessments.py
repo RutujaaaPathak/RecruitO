@@ -1,18 +1,56 @@
 # pyrefly: ignore [missing-import]
-from datetime import datetime
+import copy
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from app.routes.account_settings import visible
+from app.services.simple_assessment_jobs import require_applicants
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.deps import get_db, get_company_for_user, require_company_approved
+from app.deps import (
+    get_db,
+    get_company_for_user,
+    require_company_approved,
+)
 from app.auth import RoleChecker
 from app import models, schemas
+from app.services.hiring import teams
+from app.services.assessment_snapshot import (
+    IncompleteAssessmentError,
+    build_paper_snapshot,
+)
 from app.services.notifications import create_notification
+from app.services.simple_assessment_jobs import (
+    run_simple_generation_job,
+    simple_job_is_stale,
+)
 
 router = APIRouter(prefix="/assessments", tags=["company-assessments"])
 
 company_scoped = RoleChecker(["company", "admin"])
+
+
+def _assessment_window_message(assessment: models.Assessment) -> str:
+    starts = assessment.starts_at
+    ends = assessment.ends_at
+    fmt = "%d %b %Y, %H:%M UTC"
+    if starts is not None and ends is not None:
+        return (
+            f"Available {starts.strftime(fmt)} to {ends.strftime(fmt)}; "
+            "the deadline is the end of the window."
+        )
+    if starts is not None:
+        return f"Available from {starts.strftime(fmt)}."
+    if ends is not None:
+        return f"Available now; deadline {ends.strftime(fmt)}."
+    return "Available now."
+
+
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 # ---------------------------------------------------------------------------
@@ -37,7 +75,7 @@ def _owned_assessment(
     if user.role != models.RoleEnum.admin:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == user.id)
+            .filter(teams.mine(db, user))
             .first()
         )
         if company is None or assessment.company_id != company.id:
@@ -122,10 +160,46 @@ def _ensure_publishable(db: Session, assessment: models.Assessment) -> None:
         is not None
     )
     if not has_question:
+        from app.services.assessment_snapshot import interview_items
+        has_question = any(interview_items(s) for s in assessment.sections)
+    if not has_question:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot publish an assessment without any questions",
         )
+
+
+def _check_adaptive(settings, kind):
+    if "adaptive_v1" in (settings or {}):
+        from app.services.adaptive_irt import Policy
+        if kind not in ("aptitude", "technical"):
+            raise HTTPException(422, "Adaptive mode requires aptitude or technical MCQs")
+        try:
+            Policy.model_validate(settings["adaptive_v1"])
+        except ValueError:
+            raise HTTPException(422, "Check adaptive topic count, question limit, difficulty range and precision")
+
+
+def _section_settings(payload):
+    settings = payload.settings
+    _check_adaptive(settings, payload.section_type)
+    if "voice_round_v1" in (settings or {}):
+        raise HTTPException(422, "Interview rubrics are server managed")
+    if payload.section_type in ("hr", "technical_interview") and (settings or {}).get("generate_voice"):
+        return _voice_settings(payload.section_type, payload.title, payload.title, 5)
+    return settings
+
+
+def _voice_settings(section_type, title, focus, count):
+    from types import SimpleNamespace
+    from app.services.mock_interview import round_questions
+    kind = "hr" if section_type == "hr" else "technical"
+    ctx = SimpleNamespace(profile_skills=[], matched_skills=[], resume_text="",
+                          job_skills=[focus] if focus else [], job_title=title)
+    questions = round_questions(ctx, kind, count)
+    return {"voice_round_v1": [
+        dict(item, category=str(category), kind=kind) for category, item in questions
+    ]}
 
 
 def _section_orders(
@@ -149,12 +223,21 @@ def _assignment_statuses(
 
     An empty set means nobody has been assigned yet, so nothing depends on the
     current content or window.
+
+    The rows are read ``FOR UPDATE`` (a no-op on SQLite, whose writes are
+    serialized): a candidate start is an atomic update on the assignment row,
+    so locking the rows makes a start wait for the caller's transaction. A
+    start that committed first is then observed as ``in_progress`` and the edit
+    is rejected, instead of the start and the edit interleaving and freezing
+    nothing.
     """
     return {
         row[0]
         for row in (
             db.query(models.AssessmentAssignment.status)
             .filter(models.AssessmentAssignment.assessment_id == assessment_id)
+            .order_by(models.AssessmentAssignment.id)
+            .with_for_update()
             .all()
         )
     }
@@ -255,6 +338,7 @@ def _out(assessment: models.Assessment) -> schemas.AssessmentOut:
         title=assessment.title,
         description=assessment.description,
         instructions=assessment.instructions,
+        assessment_type=getattr(assessment, "assessment_type", None),
         status=assessment.status,
         duration_minutes=assessment.duration_minutes,
         starts_at=assessment.starts_at,
@@ -319,15 +403,167 @@ def create_assessment(
         title=payload.title,
         description=payload.description,
         instructions=payload.instructions,
+        assessment_type=payload.assessment_type,
         status=assessment_status,
         duration_minutes=payload.duration_minutes,
-        starts_at=payload.starts_at,
-        ends_at=payload.ends_at,
+        starts_at=_naive_utc(payload.starts_at) if payload.starts_at else None,
+        ends_at=_naive_utc(payload.ends_at) if payload.ends_at else None,
     )
+    if payload.initial_section:
+        focus = (payload.requirement or "").strip()
+        settings = {"requirement": focus, "target_percent": payload.target_percent}
+        if payload.initial_section in ("hr", "technical_interview"):
+            settings.update(_voice_settings(payload.initial_section, payload.title, focus, payload.interview_count))
+        assessment.sections.append(models.AssessmentSection(
+            title=focus or payload.initial_section.value.replace("_", " ").title(),
+            section_type=payload.initial_section, section_order=1, settings=settings))
     db.add(assessment)
     db.commit()
     db.refresh(assessment)
     return _out(assessment)
+
+
+@router.post(
+    "/simple",
+    response_model=schemas.AssessmentGenerationJobOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_simple_assessment(
+    payload: schemas.SimpleAssessmentCreate,
+    background_tasks: BackgroundTasks = None,
+    current_user: models.User = Depends(RoleChecker(["company"])),
+    db: Session = Depends(get_db),
+):
+    """Queue a simple assessment. Generation and assignment run in the background."""
+    company = get_company_for_user(db, current_user)
+    require_company_approved(company)
+
+    section_type = (
+        models.AssessmentSectionTypeEnum.aptitude
+        if payload.assessment_type == models.AssessmentTypeEnum.aptitude
+        else models.AssessmentSectionTypeEnum.technical
+    )
+    candidates = _validated_candidates(db, payload.candidate_ids)
+    require_applicants(db, company.id, payload.candidate_ids)
+    starts_at = _naive_utc(payload.starts_at)
+    duration_minutes = max(10, payload.question_count)
+
+    generation_config = schemas.AssessmentGenerationConfig(
+        question_count=payload.question_count,
+        topics=[],
+        marks_per_question=1,
+        auto_approve=False,
+    )
+    job = models.AssessmentGenerationJob(
+        company_id=company.id,
+        created_by=current_user.id,
+        status=models.AssessmentGenerationJobStatusEnum.queued,
+        stage="requested",
+        request={
+            "generation": generation_config.model_dump(),
+            "simple": {
+                "title": payload.title,
+                "assessment_type": payload.assessment_type.value,
+                "section_type": section_type.value,
+                "question_count": payload.question_count,
+                "starts_at": starts_at.isoformat(),
+                "duration_minutes": duration_minutes,
+                "candidate_ids": payload.candidate_ids,
+            },
+        },
+        result_summary={
+            "flow": "simple",
+            "requested_count": payload.question_count,
+            "candidate_count": len(candidates),
+        },
+        attempts=1,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    if background_tasks is not None:
+        background_tasks.add_task(run_simple_generation_job, job.id)
+    return job
+
+
+def _owned_simple_job(
+    db: Session, user: models.User, job_id: int
+) -> models.AssessmentGenerationJob:
+    job = db.get(models.AssessmentGenerationJob, job_id)
+    if (
+        job is None
+        or not isinstance(job.request, dict)
+        or "simple" not in job.request
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Simple assessment job not found",
+        )
+    company = get_company_for_user(db, user)
+    if job.company_id != company.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this job",
+        )
+    return job
+
+
+@router.get(
+    "/simple/jobs/{job_id}",
+    response_model=schemas.AssessmentGenerationJobOut,
+)
+def get_simple_assessment_job(
+    job_id: int,
+    current_user: models.User = Depends(RoleChecker(["company"])),
+    db: Session = Depends(get_db),
+):
+    """Persistent status endpoint used by the generation progress screen."""
+    return _owned_simple_job(db, current_user, job_id)
+
+
+@router.post(
+    "/simple/jobs/{job_id}/resume",
+    response_model=schemas.AssessmentGenerationJobOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def resume_simple_assessment_job(
+    job_id: int,
+    background_tasks: BackgroundTasks = None,
+    current_user: models.User = Depends(RoleChecker(["company"])),
+    db: Session = Depends(get_db),
+):
+    """Retry a failed job or recover one whose worker has gone quiet.
+
+    Terminal successes are a no-op. A still-active job is only recovered after
+    a long silence; every run first atomically claims the queued state, so two
+    resumptions cannot generate or assign twice.
+    """
+    job = _owned_simple_job(db, current_user, job_id)
+    if job.status == models.AssessmentGenerationJobStatusEnum.succeeded:
+        return job
+    if (
+        job.status == models.AssessmentGenerationJobStatusEnum.running
+        and not simple_job_is_stale(job)
+    ):
+        return job
+
+    job.status = models.AssessmentGenerationJobStatusEnum.queued
+    job.stage = "requested"
+    job.error = None
+    job.finished_at = None
+    job.attempts = (job.attempts or 0) + 1
+    job.result_summary = {
+        **(job.result_summary or {}),
+        "flow": "simple",
+        "retried": True,
+    }
+    db.commit()
+    db.refresh(job)
+
+    if background_tasks is not None:
+        background_tasks.add_task(run_simple_generation_job, job.id)
+    return job
 
 
 @router.get("", response_model=list[schemas.AssessmentOut])
@@ -340,7 +576,7 @@ def list_assessments(
     if current_user.role != models.RoleEnum.admin:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == current_user.id)
+            .filter(teams.mine(db, current_user))
             .first()
         )
         if company is None:
@@ -375,6 +611,9 @@ def update_assessment(
     # A partial update must be validated against the stored window, not just
     # against the fields present in this request (the schema can only see the
     # pair when both are sent together).
+    for key in ("starts_at", "ends_at"):
+        if data.get(key):
+            data[key] = _naive_utc(data[key])
     merged_starts_at = data.get("starts_at", assessment.starts_at)
     merged_ends_at = data.get("ends_at", assessment.ends_at)
     if (
@@ -396,6 +635,10 @@ def update_assessment(
         for field in ("duration_minutes", "starts_at", "ends_at")
     )
     if window_changed:
+        # Lock the assessment row first (same order as delete/assign) before the
+        # window guard locks the assignment rows, so the two lock paths can never
+        # cross and deadlock.
+        assessment = _lock_assessment(db, assessment)
         _ensure_window_editable(db, assessment)
 
     # Enforce the minimum content only when the update actually publishes the
@@ -469,7 +712,7 @@ def add_section(
         title=payload.title,
         section_order=section_order,
         marks=payload.marks,
-        settings=payload.settings,
+        settings=_section_settings(payload),
     )
     db.add(section)
     try:
@@ -541,6 +784,13 @@ def update_section(
     _ensure_paper_editable(db, assessment)
     section = _owned_section(db, assessment, section_id)
     data = payload.model_dump(exclude_unset=True)
+    _check_adaptive(data.get("settings", section.settings), data.get("section_type",section.section_type))
+    if "voice_round_v1" in (data.get("settings") or {}):
+        raise HTTPException(422, "Interview rubrics are server managed")
+    if (section.settings or {}).get("voice_round_v1") and (
+        "settings" in data or data.get("section_type", section.section_type) != section.section_type
+    ):
+        raise HTTPException(409, "Create a new section to replace this interview")
     new_order = data.get("section_order")
     if (
         new_order is not None
@@ -653,7 +903,7 @@ def _assignment_out(
         created_at=assignment.created_at,
         updated_at=assignment.updated_at,
         candidate_name=candidate.name if candidate else None,
-        candidate_email=candidate.email if candidate else None,
+        candidate_email=candidate.email if candidate and visible(candidate) else None,
         assessment_title=assessment.title if assessment else None,
     )
 
@@ -707,13 +957,14 @@ def assign_candidates(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot assign candidates to an assessment that is not published",
         )
-    if assessment.ends_at is not None and datetime.utcnow() > assessment.ends_at:
+    if assessment.ends_at is not None and models.utc_now_naive() > assessment.ends_at:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot assign candidates to an assessment whose window has ended",
         )
 
     candidates = _validated_candidates(db, payload.candidate_ids)
+    require_applicants(db, assessment.company_id, payload.candidate_ids)
 
     existing = (
         db.query(models.AssessmentAssignment)
@@ -729,9 +980,20 @@ def assign_candidates(
             detail="Candidate(s) already assigned to this assessment",
         )
 
+    try:
+        paper_snapshot = build_paper_snapshot(db, assessment)
+    except IncompleteAssessmentError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        )
+
     assignments = [
         models.AssessmentAssignment(
-            assessment_id=assessment.id, candidate_id=candidate.id
+            assessment_id=assessment.id,
+            candidate_id=candidate.id,
+            paper_snapshot=copy.deepcopy(paper_snapshot),
+            paper_version=paper_snapshot["version"],
         )
         for candidate in candidates
     ]
@@ -748,7 +1010,7 @@ def assign_candidates(
             title="Assessment Assigned",
             message=(
                 f"You've been assigned '{assessment.title}' by "
-                f"{assessment.company.name}."
+                f"{assessment.company.name}. {_assessment_window_message(assessment)}"
             ),
             link="/dashboard/company-assessments",
         )
@@ -816,14 +1078,32 @@ def remove_assignment(
     current_user: models.User = Depends(company_scoped),
     db: Session = Depends(get_db),
 ):
-    """Remove an assignment only before the candidate has started it."""
+    """Remove an assignment only before the candidate has started it.
+
+    The status is re-read under a ``FOR UPDATE`` row lock before the delete,
+    because a candidate start is an atomic ``assigned -> in_progress`` update on
+    this same row. Checking the status without the lock left a race: a start
+    committing between the check and the delete let the DELETE cascade away an
+    already-active attempt. Holding the lock makes a concurrent start wait;
+    whichever commits first wins (start first -> 409 here, remove first -> the
+    start's conditional update matches no row and returns 404).
+    """
     assessment = _owned_assessment(db, current_user, assessment_id)
     assignment = _owned_assignment(db, assessment, assignment_id)
-    if assignment.status != models.AssessmentAssignmentStatusEnum.assigned:
+    locked = (
+        db.query(models.AssessmentAssignment)
+        .filter(models.AssessmentAssignment.id == assignment.id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if locked is None:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    if locked.status != models.AssessmentAssignmentStatusEnum.assigned:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot remove an assignment once the candidate has started it",
         )
-    db.delete(assignment)
+    db.delete(locked)
     db.commit()
     return None

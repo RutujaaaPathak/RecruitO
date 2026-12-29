@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, Search, X } from "lucide-react";
+import { RefreshCw, Search  } from "lucide-react";
 import {
   AssessmentQuestionResult,
   AssessmentResult,
@@ -14,6 +14,9 @@ import {
   AssessmentAssignmentStatus,
   assignmentStatusBadgeClass,
 } from "../../lib/assignments";
+import { Notice } from "../../components/system";
+import { Modal } from "../../components/system/Modal";
+import { badge, button, field, heading,  number, table } from "../../components/system/styles";
 
 interface AssessmentResultsProps {
   assessmentId: number;
@@ -30,13 +33,7 @@ const STATUS_FILTERS: Array<{
   { value: "submitted", label: "Submitted" },
 ];
 
-const inputClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const inputClass = field;
 
 function resultErrorMessage(e: unknown, fallback: string): string {
   const status = (e as { status?: number }).status;
@@ -51,27 +48,27 @@ function resultErrorMessage(e: unknown, fallback: string): string {
 
 function percentageBadgeClass(percentage: number, maximum: number): string {
   if (maximum <= 0) {
-    return "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400";
+    return "bg-sunken text-soft";
   }
   if (percentage >= 80) {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (percentage >= 50) {
-    return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400";
+    return "bg-warn-tint text-warn";
   }
-  return "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400";
+  return "bg-bad-tint text-bad";
 }
 
 function progressBarClass(percentage: number): string {
-  if (percentage >= 80) return "bg-green-500";
-  if (percentage >= 50) return "bg-yellow-500";
-  return "bg-red-500";
+  if (percentage >= 80) return "bg-good";
+  if (percentage >= 50) return "bg-warn";
+  return "bg-bad";
 }
 
 function ProgressBar({ percentage }: { percentage: number }): JSX.Element {
   const clamped = Math.max(0, Math.min(100, percentage));
   return (
-    <div className="h-2 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
+    <div className="h-2 w-full rounded-full bg-sunken overflow-hidden">
       <div
         className={`h-full rounded-full transition-all ${progressBarClass(
           percentage
@@ -90,56 +87,64 @@ function questionVerdict(q: AssessmentQuestionResult): {
     return {
       label: "Not Answered",
       className:
-        "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400",
+        "bg-sunken text-soft",
     };
   }
+  if (q.question_type === "interview") return {label:"Evaluated",className:"bg-brand-tint text-brand-ink"};
   if (q.question_type === "coding") {
+    if (q.status === "pending" || q.status === "void") {
+      return {
+        label: q.status === "pending" ? "Not graded yet" : "Not counted",
+        className:
+          "bg-sunken text-soft",
+      };
+    }
     if (q.status === "passed") {
       return {
         label: "Passed",
         className:
-          "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400",
+          "bg-good-tint text-good",
       };
     }
     if (q.status === "failed") {
       return {
         label: "Failed",
         className:
-          "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400",
+          "bg-bad-tint text-bad",
       };
     }
     if (q.status === "error") {
       return {
         label: "Error",
         className:
-          "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400",
+          "bg-warn-tint text-warn",
       };
     }
     return {
       label: "Answered",
       className:
-        "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-400",
+        "bg-brand-tint text-brand-ink",
     };
   }
   if (q.correct) {
     return {
       label: "Correct",
       className:
-        "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400",
+        "bg-good-tint text-good",
     };
   }
   return {
     label: "Incorrect",
     className:
-      "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400",
+      "bg-bad-tint text-bad",
   };
 }
 
 function Info({ label, value }: { label: string; value: string }): JSX.Element {
   return (
     <div>
-      <p className="text-gray-500 dark:text-gray-400">{label}</p>
-      <p className="text-gray-900 dark:text-white font-medium mt-1">
+      <p className="text-soft">{label}</p>
+      <p className="text-ink font-medium mt-1">
         {value}
       </p>
     </div>
@@ -217,74 +222,48 @@ export default function AssessmentResults({
 
   return (
     <div
-      className="
-        bg-white dark:bg-gray-900
-        border border-gray-200 dark:border-gray-800
-        rounded-2xl overflow-hidden shadow-sm
-      "
+      className="bg-surface border border-line rounded-xl overflow-hidden shadow-panel"
     >
-      <div className="flex items-center justify-between p-6">
-        <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
+        <h3 className={heading}>
           Results
         </h3>
 
         <button
           onClick={() => void load("refresh")}
           disabled={refreshing}
-          className="
-            flex items-center gap-2
-            bg-indigo-600 hover:bg-indigo-700
-            text-white px-4 py-2 rounded-lg
-            text-sm font-medium transition
-            disabled:opacity-60
-          "
+          className={button.primary}
         >
           <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
           Refresh
         </button>
       </div>
 
-      <p className="px-6 pb-6 -mt-3 text-sm text-gray-500 dark:text-gray-400">
+      <p className="px-5 pb-4 text-sm text-soft">
         Results are read from the assessment's recorded answers and never
         recomputed on the client. Click a candidate to view their detail.
       </p>
 
       {error && (
-        <div
-          className="
-            flex items-center justify-between gap-3
-            mx-6 mb-5 p-4 rounded-xl text-sm
-            bg-red-500/10 border border-red-500/20
-            text-red-600 dark:text-red-400
-          "
-        >
-          <span>{error}</span>
-          <button onClick={() => setError(null)} aria-label="Dismiss error">
-            <X size={16} />
-          </button>
-        </div>
+        <Notice tone="bad" onDismiss={() => setError(null)} dismissLabel="Dismiss error" className="mx-5 mb-4">{error}</Notice>
       )}
 
       {loading ? (
-        <p className="px-6 pb-6 text-gray-500 dark:text-gray-400 text-sm">
+        <p className="px-5 pb-5 text-soft text-sm">
           Loading results...
         </p>
       ) : results.length === 0 ? (
-        <p className="px-6 pb-6 text-gray-500 dark:text-gray-400 text-sm">
+        <p className="px-5 pb-5 text-soft text-sm">
           No results yet. Results appear once candidates are assigned to this
           assessment.
         </p>
       ) : (
         <>
-          <div className="px-6 pb-4 flex flex-col md:flex-row gap-3">
+          <div className="px-5 pb-4 flex flex-col md:flex-row gap-3">
             <div className="relative flex-1">
               <Search
                 size={16}
-                className="
-                  absolute left-3 top-1/2 -translate-y-1/2
-                  text-gray-400 dark:text-gray-500
-                  pointer-events-none
-                "
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none"
               />
               <input
                 type="text"
@@ -313,26 +292,21 @@ export default function AssessmentResults({
           </div>
 
           {filteredResults.length === 0 ? (
-            <p className="px-6 pb-6 text-gray-500 dark:text-gray-400 text-sm">
+            <p className="px-5 pb-5 text-soft text-sm">
               No candidates match your search or filter.
             </p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead
-                  className="
-                    bg-gray-50 dark:bg-gray-800
-                    text-gray-600 dark:text-gray-400
-                    text-sm
-                  "
+              <table className={table.root}>
+                <thead className={table.head}
                 >
                   <tr>
-                    <th className="px-6 py-4">Candidate</th>
-                    <th className="px-6 py-4">Status</th>
-                    <th className="px-6 py-4">Started</th>
-                    <th className="px-6 py-4">Submitted</th>
-                    <th className="px-6 py-4">Answered</th>
-                    <th className="px-6 py-4">Score</th>
+                    <th scope="col" className={table.th}>Candidate</th>
+                    <th scope="col" className={table.th}>Status</th>
+                    <th scope="col" className={table.th}>Started</th>
+                    <th scope="col" className={table.th}>Submitted</th>
+                    <th scope="col" className={table.th}>Answered</th>
+                    <th scope="col" className={table.th}>Score</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -349,24 +323,20 @@ export default function AssessmentResults({
                             candidateName: displayName,
                           })
                         }
-                        className="
-                          border-t border-gray-200 dark:border-gray-800
-                          hover:bg-gray-50 dark:hover:bg-gray-800/50
-                          transition cursor-pointer
-                        "
+                        className={table.row + " cursor-pointer"}
                       >
-                        <td className="px-6 py-4">
-                          <p className="font-medium text-gray-900 dark:text-white">
+                        <td className={table.td}>
+                          <p className="font-medium text-ink">
                             {displayName}
                           </p>
-                          <p className="text-xs text-gray-500 dark:text-gray-400">
-                            {result.candidate_email}
+                          <p className="text-xs text-soft">
+                            {result.candidate_email} · Assignment #{result.assignment_id}
                           </p>
                         </td>
 
-                        <td className="px-6 py-4">
+                        <td className={table.td}>
                           <span
-                            className={`px-3 py-1 rounded-full text-sm font-medium ${assignmentStatusBadgeClass(
+                            className={`${badge} ${assignmentStatusBadgeClass(
                               result.status
                             )}`}
                           >
@@ -374,32 +344,37 @@ export default function AssessmentResults({
                           </span>
                         </td>
 
-                        <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                        <td className={table.td + " whitespace-nowrap tabular-nums"}>
                           {result.started_at
                             ? formatDateTime(result.started_at)
                             : "—"}
                         </td>
-                        <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                        <td className={table.td + " whitespace-nowrap tabular-nums"}>
                           {result.submitted_at
                             ? formatDateTime(result.submitted_at)
                             : "—"}
                         </td>
-                        <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                        <td className={table.td + " whitespace-nowrap tabular-nums"}>
                           {result.answered_questions}/{result.total_questions}
                         </td>
-                        <td className="px-6 py-4">
+                        <td className={table.td}>
                           <div className="flex items-center gap-3">
-                            <span className="text-sm font-medium text-gray-900 dark:text-white">
+                            <span className="text-sm font-medium text-ink">
                               {result.total_score}/{result.maximum_score}
                             </span>
                             <span
-                              className={`text-sm font-semibold ${percentageBadgeClass(
+                              className={`${badge} ${percentageBadgeClass(
                                 result.percentage,
                                 result.maximum_score
                               )}`}
                             >
                               {result.percentage}%
                             </span>
+                            {result.grading && result.grading !== "final" && (
+                              <span className="text-xs text-warn">
+                                {result.grading === "pending" ? "Still being graded" : "Not final, system fault"}
+                              </span>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -471,49 +446,19 @@ function ResultDetailModal({
   }, [detail]);
 
   return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-      <div
-        className="
-          bg-white dark:bg-gray-900
-          w-full max-w-4xl
-          rounded-2xl border border-gray-200 dark:border-gray-800
-          shadow-xl flex flex-col
-          max-h-[90vh]
-        "
-      >
-        <div className="flex items-center justify-between p-6 pb-4">
-          <div className="min-w-0">
-            <h3 className="text-gray-900 dark:text-white text-lg font-semibold truncate">
-              {candidateName}
-            </h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 truncate">
-              Candidate Results
-            </p>
-          </div>
-          <button onClick={onClose} aria-label="Close dialog">
-            <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-          </button>
-        </div>
-
-        <div className="px-6 pb-4 flex-1 min-h-0 overflow-y-auto">
+    <Modal title={candidateName} text="Candidate Results" size="xl" onClose={onClose}>
           {loading && (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
+            <p className="text-sm text-soft">
               Loading results...
             </p>
           )}
 
           {!loading && error && (
             <div className="text-sm">
-              <p className="text-red-600 dark:text-red-400">{error}</p>
+              <p className="text-bad">{error}</p>
               <button
                 onClick={() => void loadDetail()}
-                className="
-                  mt-3 px-4 py-2 rounded-lg
-                  border border-gray-300 dark:border-gray-700
-                  text-gray-600 dark:text-gray-400
-                  hover:bg-gray-50 dark:hover:bg-gray-800
-                  transition
-                "
+                className={button.secondary + " mt-3"}
               >
                 Retry
               </button>
@@ -523,17 +468,14 @@ function ResultDetailModal({
           {!loading && !error && detail && (
             <div className="space-y-6">
               <div
-                className="
-                  rounded-2xl border border-gray-200 dark:border-gray-800
-                  p-6 space-y-4
-                "
+                className="rounded-xl border border-line p-5 space-y-4"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-xl font-semibold text-gray-900 dark:text-white">
+                  <p className="text-[15px] font-semibold text-ink">
                     {detail.assessment_title}
                   </p>
                   <span
-                    className={`px-3 py-1 rounded-full text-sm font-medium shrink-0 ${assignmentStatusBadgeClass(
+                    className={`${badge} ${assignmentStatusBadgeClass(
                       detail.status
                     )}`}
                   >
@@ -573,9 +515,9 @@ function ResultDetailModal({
                     value={`${detail.total_score}/${detail.maximum_score}`}
                   />
                   <div>
-                    <p className="text-gray-500 dark:text-gray-400">Score</p>
+                    <p className="text-soft">Score</p>
                     <span
-                      className={`mt-1 inline-block px-3 py-1 rounded-full text-sm font-semibold ${percentageBadgeClass(
+                      className={`${badge} mt-1 ${percentageBadgeClass(
                         detail.percentage,
                         detail.maximum_score
                       )}`}
@@ -587,18 +529,16 @@ function ResultDetailModal({
               </div>
 
               <div
-                className="
-                  rounded-2xl border border-gray-200 dark:border-gray-800
-                  overflow-hidden
-                "
+                className="rounded-xl border border-line overflow-hidden"
               >
-                <div className="px-6 py-4">
-                  <p className="text-lg font-semibold text-gray-900 dark:text-white">
+                <div className="px-5 py-4">
+                  <p className={heading}>
                     Section Performance
                   </p>
+                  {detail.evaluation_summary && <p className="mt-3 text-sm leading-6">{detail.evaluation_summary}</p>}
                 </div>
                 {sectionsWithQuestions.length === 0 ? (
-                  <p className="px-6 pb-6 text-sm text-gray-500 dark:text-gray-400">
+                  <p className="px-5 pb-5 text-sm text-soft">
                     No scored sections for this assessment.
                   </p>
                 ) : (
@@ -606,27 +546,22 @@ function ResultDetailModal({
                     {sectionsWithQuestions.map(({ section }) => (
                       <li
                         key={section.section_id}
-                        className="border-t border-gray-200 dark:border-gray-800"
+                        className="border-t border-line"
                       >
-                        <div className="px-6 py-4">
+                        <div className="px-5 py-4">
                           <div className="flex items-center justify-between gap-3">
-                            <p className="font-medium text-gray-900 dark:text-white">
+                            <p className="flex flex-wrap items-center gap-x-2 text-sm font-medium text-ink">
                               <span
-                                className="
-                                  inline-flex w-7 h-7 mr-2
-                                  rounded-full bg-indigo-600/10
-                                  text-indigo-600 dark:text-indigo-400
-                                  items-center justify-center text-xs font-semibold
-                                "
+                                className={number}
                               >
                                 {section.section_order}
                               </span>
                               {section.title}
-                              <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">
+                              <span className="text-xs font-normal text-soft">
                                 {SECTION_TYPE_LABELS[section.section_type]}
                               </span>
                             </p>
-                            <p className="text-sm font-medium text-gray-900 dark:text-white shrink-0">
+                            <p className="text-sm font-medium text-ink shrink-0">
                               {section.total_score}/{section.maximum_score} marks
                             </p>
                           </div>
@@ -635,7 +570,7 @@ function ResultDetailModal({
                             <div className="flex-1">
                               <ProgressBar percentage={section.percentage} />
                             </div>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 shrink-0">
+                            <p className="text-xs text-soft shrink-0">
                               {section.answered_questions}/
                               {section.total_questions} answered •{" "}
                               {section.percentage}%
@@ -649,25 +584,22 @@ function ResultDetailModal({
               </div>
 
               <div
-                className="
-                  rounded-2xl border border-gray-200 dark:border-gray-800
-                  overflow-hidden
-                "
+                className="rounded-xl border border-line overflow-hidden"
               >
-                <div className="px-6 py-4">
-                  <p className="text-lg font-semibold text-gray-900 dark:text-white">
+                <div className="px-5 py-4">
+                  <p className={heading}>
                     Question-wise Results
                   </p>
                 </div>
                 {detail.questions.length === 0 ? (
-                  <p className="px-6 pb-6 text-sm text-gray-500 dark:text-gray-400">
+                  <p className="px-5 pb-5 text-sm text-soft">
                     No questions recorded for this assessment.
                   </p>
                 ) : (
                   <ul>
                     {sectionsWithQuestions.map(({ section, questions }) => (
                       <li key={section.section_id}>
-                        <p className="px-6 pt-4 pb-2 text-sm font-semibold text-gray-700 dark:text-gray-300">
+                        <p className="px-5 pt-4 pb-2 text-sm font-semibold text-ink">
                           {section.title}
                         </p>
                         <ul>
@@ -676,31 +608,24 @@ function ResultDetailModal({
                             return (
                               <li
                                 key={question.question_id}
-                                className="
-                                  border-t border-gray-200 dark:border-gray-800
-                                  px-6 py-4
-                                "
+                                className="border-t border-line px-5 py-4"
                               >
                                 <div className="flex items-start gap-4">
                                   <span
-                                    className="
-                                      w-7 h-7 shrink-0 mt-0.5 rounded-full
-                                      bg-gray-100 dark:bg-gray-800
-                                      text-gray-600 dark:text-gray-400
-                                      flex items-center justify-center text-xs font-semibold
-                                    "
+                                    className={number + " mt-0.5"}
                                   >
                                     {question.question_order}
                                   </span>
 
                                   <div className="flex-1 min-w-0">
-                                    <p className="text-sm font-medium text-gray-900 dark:text-white">
+                                    <p className="text-sm font-medium text-ink">
                                       {question.question_text}
+                                      {question.evaluation_method && <small className="block mt-2">{question.evaluation_method}</small>}
                                     </p>
-                                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                                    <p className="text-xs text-soft">
                                       {question.question_type === "coding"
                                         ? "Coding"
-                                        : "MCQ"}
+                                        : question.question_type === "interview" ? "Spoken" : "MCQ"}
                                       {question.title &&
                                         ` • ${question.title}`}
                                       {question.category &&
@@ -715,7 +640,7 @@ function ResultDetailModal({
                                       question.answered &&
                                       question.status !== "error" &&
                                       question.total_cases != null && (
-                                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                        <p className="mt-1 text-xs text-soft">
                                           {question.passed_cases ?? 0}/
                                           {question.total_cases} cases passed
                                           {question.execution_time_ms != null &&
@@ -726,16 +651,16 @@ function ResultDetailModal({
 
                                   <div className="shrink-0 text-right">
                                     <span
-                                      className={`inline-block px-3 py-1 rounded-full text-xs font-medium ${verdict.className}`}
+                                      className={`${badge} ${verdict.className}`}
                                     >
                                       {verdict.label}
                                     </span>
-                                    <p className="mt-1 text-sm font-medium text-gray-900 dark:text-white">
+                                    <p className="mt-1 text-sm font-medium text-ink">
                                       {question.earned_score}/
                                       {question.max_score} marks
                                     </p>
                                     {question.max_score > 0 && (
-                                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                                      <p className="text-xs text-soft">
                                         {question.percentage}%
                                       </p>
                                     )}
@@ -752,8 +677,6 @@ function ResultDetailModal({
               </div>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

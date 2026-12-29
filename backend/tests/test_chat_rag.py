@@ -249,11 +249,12 @@ def test_fallback_on_llm_error_is_grounded():
         assert invented not in reply_lower
 
 
-def test_fallback_default_llm_unconfigured(monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-    result = generate_chat_reply(_ctx(), _conversation(("user", "Hi")))
-    assert result["generated_by"] == "fallback"
-    assert "LLM_API_KEY" in result["notice"]
+def test_missing_gemini_configuration(monkeypatch):
+    import pytest
+    from app.services.rag_chat import ChatUnavailable
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(ChatUnavailable, match="not configured"):
+        generate_chat_reply(_ctx(), _conversation(("user", "How do I improve my resume?")))
 
 
 def test_fallback_with_no_resume_does_not_invent_experience():
@@ -422,3 +423,156 @@ def test_owned_session_owner_allowed():
     mine = ChatSession(id=3, user_id=1)
     session = _owned_session(FakeSession([mine]), _user("user", id_=1), 3)
     assert session.id == 3
+
+# --- Small talk, questions outside careers and the HR round -----------------
+
+def _person(**k):
+    return ChatContext(user_name="Test", user_email="test@example.com", **k)
+
+
+def _ask(monkeypatch, *turns, ctx=None):
+    from app.services import rag_chat
+    asked = []
+    monkeypatch.setattr(rag_chat, "_gemini_reply", lambda intent, subjects, *style: (asked.append((intent, subjects)) or "ADVICE", "model"))
+    talk = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(turns)]
+    return generate_chat_reply(ctx or _person(), talk)["reply"], asked
+
+
+@pytest.mark.parametrize("text,start", [
+    ("hi", "Hello!"), ("Hello there!", "Hello!"), ("Thanks!", "You're welcome"), ("ok thank you so much", "You're welcome"),
+    ("What is the weather today?", "That is outside"), ("Tell me a joke about cricket", "That is outside"),
+])
+def test_small_talk_gets_no_career_lecture(monkeypatch, text, start):
+    reply, asked = _ask(monkeypatch, text)
+    assert reply.startswith(start) and not asked
+
+
+@pytest.mark.parametrize("text", [
+    "How do I improve my resume?", "I am a fresher, how do I start my career?", "How do I learn Docker?",
+    "What salary should I ask for?", "Should I join a startup or a big company?",
+])
+def test_career_questions_are_answered(monkeypatch, text):
+    reply, asked = _ask(monkeypatch, text)
+    assert asked and "ADVICE" in reply
+
+
+def test_short_follow_up_keeps_the_topic(monkeypatch):
+    _, asked = _ask(monkeypatch, "How do I prepare for an interview?", "ADVICE", "Give me an example")
+    assert asked[0][0] == "interview"
+
+
+def test_rejection_question_states_the_record_first(monkeypatch):
+    reply, _ = _ask(monkeypatch, "why was i rejected", ctx=_person(applications=["Developer at Example: applied"]))
+    assert reply.startswith("None of your applications is marked as rejected.")
+    reply, _ = _ask(monkeypatch, "why was i rejected", ctx=_person(applications=["Developer at Example: rejected"]))
+    assert reply.startswith("Marked as rejected:") and "does not know the company's reason" in reply
+
+
+def test_hr_interview_is_the_round_not_a_job_in_hr(monkeypatch):
+    from app.services import rag_chat
+    sent = []
+
+    class Provider:
+        def generate_text(self, messages, **kw):
+            sent.append(messages[-1]["content"])
+            return "ADVICE"
+
+        def close(self):
+            pass
+    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test")
+    monkeypatch.setattr(rag_chat, "build_ai_provider", lambda settings: Provider())
+    generate_chat_reply(_person(), [{"role": "user", "content": "How do I prepare for an HR interview?"}])
+    assert "not applying for a job in HR" in sent[0] and "Focus: HR" not in sent[0]
+
+
+# --- Questions about the account, advice topics and a silent service --------
+
+@pytest.mark.parametrize("text,kind", [
+    ("When is my next interview?", "interviews"), ("mera interview kab hai?", "interviews"), ("Do I have any offer?", "offers"),
+    ("What is my joining date?", "joining"), ("What is left before I join?", "joining"), ("What is the status of my applications?", "applications"),
+    ("Which application has the best match?", "match"), ("Which jobs suit me best?", "jobs"), ("Do I have any pending test?", "tests"),
+    ("What did I score in my last assessment?", "results"), ("Any invitations?", "invitations"), ("Is my profile complete?", "profile"),
+    ("What should I do today?", "today"), ("How do I change my password?", "how"), ("Can I reschedule my interview?", "how"),
+])
+def test_account_questions_are_recognised(text, kind):
+    from app.services import chat_account
+    assert chat_account.intent(text) == kind
+
+
+@pytest.mark.parametrize("text", [
+    "How do I prepare for an interview?", "How do I negotiate my offer?", "Give me 3 SQL interview questions", "How can I improve my resume?",
+    "Which mandatory requirements are missing?", "What should I study today?", "What is the weather today?", "Why was I rejected?",
+    "Which resume version should I use for this job?", "How do I follow up on an application?",
+])
+def test_other_questions_are_not_taken_for_account_questions(text):
+    from app.services import chat_account
+    assert chat_account.intent(text) is None
+
+
+def test_account_answer_needs_no_generation(monkeypatch):
+    # "Any invitations?" has no career word. It must not be refused as off topic.
+    reply, asked = _ask(monkeypatch, "Any invitations?", ctx=_person(account=("invitations", "No company has invited you yet.")))
+    assert reply == "No company has invited you yet." and not asked
+
+
+@pytest.mark.parametrize("text,topic,subjects", [
+    ("What is a REST API?", "concept", ("REST API",)), ("Give me 3 SQL interview questions", "questions", ("SQL",)),
+    ("Explain the difference between a list and a tuple in Python", "concept", ("Python", "list", "tuple")),
+    ("Write a cover letter for a Python developer", "cover_letter", ("Python",)), ("How long should my resume be?", "resume_length", ()),
+    ("I have a gap of one year, how do I explain it?", "gap", ()), ("What questions should I ask the interviewer?", "ask_interviewer", ()),
+])
+def test_advice_is_about_the_question(monkeypatch, text, topic, subjects):
+    _, asked = _ask(monkeypatch, text)
+    assert asked == [(topic, subjects)]
+
+
+def test_general_advice_does_not_start_with_unrelated_facts(monkeypatch):
+    ctx = _person(profile_skills=["Python"], practice=["Aptitude practice: 0%"], resume_text="Built a service in Python for forty users.")
+    for text in ("How do I prepare for an HR interview?", "What salary should I ask for?", "What is a REST API?"):
+        reply, _ = _ask(monkeypatch, text, ctx=ctx)
+        assert reply == "ADVICE", text
+
+
+def test_follow_up_and_language_only_send_fixed_words():
+    from app.services.rag_chat import answer_style
+    talk = _conversation(("user", "How do I prepare for an interview?"), ("assistant", "ADVICE"), ("user", "Give me an example CanaryX"))
+    assert "do not repeat" in answer_style(talk)[0] and "CanaryX" not in str(answer_style(talk))
+    assert "Hinglish" in answer_style(_conversation(("user", "mujhe interview ke liye kya padhna chahiye")))[0]
+
+
+def test_silent_service_is_asked_again_then_replaced_by_a_guide(monkeypatch):
+    from app.services import rag_chat
+    from app.services.ai.provider import AIUnavailableError
+    waits, answers = [], [None, "Second try."]
+
+    class Provider:
+        def generate_text(self, *a, **k):
+            text = answers.pop(0) if answers else None
+            if text is None:
+                raise AIUnavailableError("timed out")
+            return text
+
+        def close(self):
+            pass
+    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test")
+    monkeypatch.setattr(rag_chat, "_REMEMBERED", {})
+    monkeypatch.setattr(rag_chat, "build_ai_provider", lambda settings: waits.append(settings.timeout_seconds) or Provider())
+    ask = lambda text: generate_chat_reply(_person(), _conversation(("user", text)))
+    first = ask("What salary should I ask for?")
+    assert first["reply"] == "Second try." and first["generated_by"] == "llm" and len(waits) == 2
+    again = ask("What salary should I ask for?")     # Nothing answers now. The earlier advice is still good.
+    assert again["reply"] == "Second try." and again["notice"] is None
+    other = ask("How do I introduce myself?")
+    assert other["generated_by"] == "fallback" and other["notice"] == rag_chat.GUIDE_NOTICE and "90 seconds" in other["reply"]
+    assert sum(rag_chat._WAITS) <= 20
+
+
+def test_plural_asks_for_every_application(monkeypatch):
+    from app.services import chat_account
+    seen = []
+    monkeypatch.setitem(chat_account.READ, "applications", lambda db, user, application: seen.append(application) or "LIST")
+    chat_account.answer(None, None, "What is the status of my applications?", "ONE")
+    chat_account.answer(None, None, "What is the status of this application?", "ONE")
+    assert seen == [None, "ONE"]

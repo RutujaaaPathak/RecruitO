@@ -71,6 +71,8 @@ def _tables():
     return [
         models.User.__table__,
         models.Company.__table__,
+        models.Job.__table__,
+        models.Application.__table__,
         models.Assessment.__table__,
         models.AssessmentSection.__table__,
         models.AssessmentAssignment.__table__,
@@ -120,12 +122,37 @@ def _seed_pg(engine):
         company = models.Company(user_id=owner.id, name="T25 Co", approved=True)
         s.add(company)
         s.flush()
+        job = models.Job(company_id=company.id, title="Synthetic role")
+        s.add(job)
+        s.flush()
+        s.add(models.Application(user_id=cand.id, job_id=job.id))
         a = models.Assessment(
             company_id=company.id, title="Race", duration_minutes=60,
             status=models.CompanyAssessmentStatusEnum.published,
             starts_at=datetime(2020, 1, 1), ends_at=datetime(2030, 1, 1),
         )
         s.add(a)
+        s.flush()
+        section = models.AssessmentSection(
+            assessment_id=a.id,
+            section_type=models.AssessmentSectionTypeEnum.aptitude,
+            title="Aptitude",
+            section_order=1,
+            marks=10,
+        )
+        s.add(section)
+        s.flush()
+        s.add(
+            models.AssessmentQuestion(
+                section_id=section.id,
+                question_type=models.AssessmentQuestionTypeEnum.mcq,
+                question_text="Which sorting algorithm is stable?",
+                question_order=1,
+                options=["Merge sort", "Quick sort"],
+                correct_index=0,
+                marks=5,
+            )
+        )
         s.commit()
         return owner.id, cand.id, a.id
 
@@ -154,6 +181,17 @@ def test_deletion_wins_assign_returns_clear_404(pg_engine):
             )
             s.execute(
                 text("DELETE FROM assessment_assignments WHERE assessment_id = :a"),
+                {"a": aid},
+            )
+            s.execute(
+                text(
+                    "DELETE FROM assessment_questions WHERE section_id IN "
+                    "(SELECT id FROM assessment_sections WHERE assessment_id = :a)"
+                ),
+                {"a": aid},
+            )
+            s.execute(
+                text("DELETE FROM assessment_sections WHERE assessment_id = :a"),
                 {"a": aid},
             )
             s.execute(text("DELETE FROM assessments WHERE id = :a"), {"a": aid})
@@ -283,12 +321,37 @@ def _seed_sqlite(db):
     company = models.Company(user_id=owner.id, name="T25 Co", approved=True)
     db.add(company)
     db.flush()
+    job = models.Job(company_id=company.id, title="Synthetic role")
+    db.add(job)
+    db.flush()
+    db.add(models.Application(user_id=cand.id, job_id=job.id))
     a = models.Assessment(
         company_id=company.id, title="Race", duration_minutes=60,
         status=models.CompanyAssessmentStatusEnum.published,
         starts_at=datetime(2020, 1, 1), ends_at=datetime(2030, 1, 1),
     )
     db.add(a)
+    db.flush()
+    section = models.AssessmentSection(
+        assessment_id=a.id,
+        section_type=models.AssessmentSectionTypeEnum.aptitude,
+        title="Aptitude",
+        section_order=1,
+        marks=10,
+    )
+    db.add(section)
+    db.flush()
+    db.add(
+        models.AssessmentQuestion(
+            section_id=section.id,
+            question_type=models.AssessmentQuestionTypeEnum.mcq,
+            question_text="Which sorting algorithm is stable?",
+            question_order=1,
+            options=["Merge sort", "Quick sort"],
+            correct_index=0,
+            marks=5,
+        )
+    )
     db.flush()
     return owner, cand, a
 
