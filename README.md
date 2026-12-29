@@ -1,347 +1,290 @@
-# RecruitO – AI Powered Recruitment and Career Intelligence Platform
+# RecruitO
 
-## Overview
+**RecruitO connects job search, skill development and hiring in one application.** Candidates can compare a resume with a vacancy, practise the skills they are missing and apply with a chosen resume. Companies can review applicants, run assessments, schedule interviews and manage offers. Administrators oversee accounts, recruitment activity and system health.
 
-RecruitO is an AI-powered full-stack recruitment platform designed to transform the hiring process through intelligent automation, resume analysis, skill gap detection, AI-generated assessments, and AI-powered interviews.
+[Run locally](#run-locally) · [Explore the dashboards](#explore-the-dashboards) · [Understand the scores](#understand-the-scores) · [Run tests](#run-tests) · [Deploy](#deploy) · [Documentation](#documentation)
 
-The platform creates an ecosystem where job seekers can discover opportunities, improve their skills, and companies can recruit candidates more efficiently.
+![RecruitO candidate dashboard in light mode](frontend/public/product/candidate-wide-light.webp)
 
----
+## Explore the dashboards
 
-# Problem Statement
+### Candidate
 
-Traditional recruitment systems often face challenges such as:
+| Area | What you can do |
+| --- | --- |
+| Profile and resumes | Maintain multiple resumes, check document quality, compare job requirements, tailor claims with evidence and choose the version submitted with each application. |
+| Jobs and internships | Search, compare and save opportunities. Inspect why a role was recommended, review gaps and ask the career assistant for preparation guidance. |
+| Career roadmap | Choose a role, target date, skills, schedule, language, learning format and budget. Review prerequisites, follow daily tasks and revisit earlier plan versions. |
+| Learning resources | Explore curated documentation, tutorials, courses, videos and exercises. Bookmark, rate, complete or request alternatives. Optional YouTube discovery supplements the catalogue. |
+| Knowledge and revision | Take topic quizzes, solve practical tasks, review mistakes and retry. Adaptive sessions update concept estimates, suggest revision and help plan the day. |
+| Projects and evidence | Work through project milestones with a mentor, practise a viva, export portfolio text and link selected public GitHub repositories for evidence review. |
+| Practice and assessments | Practise aptitude, technical questions, coding, HR and technical interviews. Complete assigned tests separately from personal practice. |
+| Applications and offers | Track stages, respond to interview proposals, review offers and follow joining steps. Opt in to recruiter discovery if desired. |
 
-* Inefficient resume screening
-* Poor candidate-job matching
-* Lack of personalized guidance for skill improvement
-* Time-consuming recruitment processes
-* Difficulty evaluating candidate preparedness
+**A first walkthrough:** choose a job, compare it with a resume and identify one missing skill. Open **Career Roadmap**, generate a plan and select **Learning resources** on a session. Use **Test Your Knowledge**, submit the answers and follow **Revision resources**. Marking a task complete records study progress. Graded answers supply separate evidence of mastery.
 
-RecruitO aims to solve these problems through AI-driven recruitment workflows.
+### Company
 
----
+![RecruitO company dashboard in light mode](frontend/public/product/company-wide-light.webp)
 
-[Put it on a server](DEPLOYMENT.md): the production setup, backups and updates.
+1. **Prepare the workspace.** Maintain the company profile, manage hiring team membership and set up recruitment stages.
+2. **Find candidates.** Publish jobs or internships, search profiles that opted into discovery, maintain talent pools and invite people to apply.
+3. **Review applications.** Inspect the submitted resume, skill coverage and evidence. Compare applicants for a specific job and record structured relevance reviews separately from hiring decisions.
+4. **Assess applicants.** Configure a test, review generated questions where supported, publish it, assign candidates and inspect submissions. Coding comparisons highlight matching regions for human review.
+5. **Coordinate interviews.** Compare available time slots across participants, time zones, working hours and buffers. Manage multiple rounds, rescheduling, cancellations and scorecards.
+6. **Complete hiring.** Record decisions, manage offers and joining, and follow recruitment activity through analytics.
 
-# Features
+### Administrator
 
-## User Module
+- Manage candidate and company accounts, company approvals, job listings, applications and assessment activity.
+- Review platform analytics, downloadable reports, alerts, settings and administrative audit history.
+- Inspect ranking experiments, approval status, drift, fairness indicators, monitoring thresholds and incident history.
+- Monitor scheduled data processing, dataset versions, quality alerts and recruitment metrics.
+- Inspect coding job queues, worker availability and execution failures.
 
-Users can:
+Account settings include notification preferences, authenticator-based two-factor authentication and account closure. Access to private records is checked by the API.
 
-* Create accounts
-* Select up to 5 career domains
-* Upload resumes
-* Build professional profiles
-* Add educational and skill details
-* Apply for jobs
-* Attend AI-powered mock interviews
-* Participate in company interviews
-* Build, check and tailor [resume versions](RESUME_INTELLIGENCE.md), and choose which one to send
-* Find jobs and internships with explained [recommendations](JOB_RECOMMENDATIONS.md), sentence search, comparison and alerts
-* Build guided projects with a [project mentor](PROJECT_MENTOR.md)
-* Link public GitHub repositories, read-only, as [practical skill evidence](GITHUB_SKILL_VERIFICATION.md)
-* Choose whether companies can [find them](CANDIDATE_DISCOVERY.md), preview what is shown, and answer invitations
-* Follow each application, choose interview times, and answer offers
+## Assessment and interview workflows
 
-### Supported Domains
+| Format | Interaction | Feedback and review |
+| --- | --- | --- |
+| Aptitude and technical | Timed questions, with optional adaptive selection where configured | Scoring, topic breakdowns and guidance. Adaptive estimates have separate calibration limits. |
+| Coding / DSA | Enter Python, Java or C++, run visible examples and submit for hidden tests | Sandbox verdicts and test-case scoring. Practice history distinguishes independent solutions, hint use and viewed solutions. |
+| HR and technical interviews | Answer interview questions, use camera and microphone where supported, inspect transcripts and retake spoken answers | Follow-up questions, evaluation, saved reports and improvement suggestions. |
+| Roadmap knowledge checks | Select difficulty and answer conceptual, scenario, output and practical or coding questions | Review explanations, weak concepts, score changes and revision resources. |
 
-Examples include:
+Company assessment papers preserve question snapshots. Candidates receive their permitted feedback, while detailed company evaluation data stays restricted to authorized reviewers. Personal mock results are separate from employer assessments. A code similarity score calls for a reviewer to inspect evidence and common templates. It does not establish misconduct.
 
-* Artificial Intelligence
-* Machine Learning
-* Software Development
-* Web Development
-* Data Science
-* Cybersecurity
-* Cloud Computing
+## Understand the scores
 
----
+RecruitO answers several different questions. A high number in one report does not automatically translate into another.
 
-## Company Module
+| Signal | Interpretation |
+| --- | --- |
+| [ATS skill coverage](backend/app/services/match_score.py) | How much of the job's skill list is supported by resume wording? Required skills carry more weight than preferred or mentioned skills. Related tools or skills still being learned can earn partial credit. |
+| [Semantic match](backend/app/services/semantic_matcher.py) | How similar are the meanings of the resume and job description? Local sentence embeddings use cosine similarity. Check the fallback indicator when the model is unavailable. |
+| [Job recommendations](JOB_RECOMMENDATIONS.md) | Which open jobs should a candidate explore first? The ordering has its own reasons and is separate from the ATS calculation. |
+| [Applicant ranking](backend/RANKING.md) | How do applicants compare for one job? The ranking workflow supports baselines, supervised experiments, explanations, version tracking and model approval. |
+| [Skill verification](backend/SKILL_VERIFICATION.md) | What evidence supports a claimed skill? A resume mention alone cannot verify competence. Private practice evidence has different visibility from recruiter evidence. |
+| [Learning estimates](ADAPTIVE_LEARNING.md) | What should the learner practise next? Graded evidence updates concept estimates through Bayesian Knowledge Tracing. SM-2 schedules revision. |
+| [Adaptive assessment](backend/ADAPTIVE_ASSESSMENTS.md) | Which item should be selected next? Item Response Theory supports ability estimation and question selection, with fallback behavior when calibration evidence is limited. |
 
-Companies can:
+The ATS calculation is `100 × sum(weight × credit) / sum(weight)`. A job with no recognized requirements has no comparable skill score. For example, a fully matched required skill and an unmatched preferred skill give about 67% coverage when their weights are 1 and 0.5.
 
-* Create company profiles
-* Add job roles and vacancies
-* Update vacancies in real time
-* Define requirements for job positions
-* Review applications
-* View candidate matching percentages
-* Conduct interviews directly on the platform
-* [Discover candidates](CANDIDATE_DISCOVERY.md) who agreed to be found, with reasons, talent pools and invitations
-* Work as a team with roles, and build their own [hiring workflow](RECRUITMENT_PIPELINE.md) with scorecards, offers and joining
-* [Plan interviews](INTERVIEW_SCHEDULING.md) for several candidates without conflicts
+**Interpretation matters.** These signals do not guarantee selection or measure professional competence in isolation. Recruiters remain responsible for decisions. Synthetic benchmarks exercise the software and cannot establish real-world predictive accuracy or fairness.
 
----
+## Architecture
 
-## Admin Module
+```mermaid
+flowchart LR
+    UI["React dashboards"] --> API["FastAPI"]
+    API --> DB[("PostgreSQL + pgvector")]
+    API --> AI["Gemini / configured LLM"]
+    API --> Local["Embeddings and speech transcription"]
+    API --> Sandbox["Local Docker runner"]
+    API -. "distributed mode" .-> Redis["Redis"]
+    Redis -. "wake-ups" .-> Workers["Execution workers"]
+    Workers --> DB
+    Workers --> Boxes["Isolated Docker sandboxes"]
+    Background["Background jobs"] --> DB
+```
 
-Admin functionalities include:
+| Layer | Main components |
+| --- | --- |
+| Web | React, TypeScript, Vite, Tailwind CSS, React Router, Recharts |
+| API and identity | FastAPI, Pydantic, SQLAlchemy, JWT authentication, role and ownership checks |
+| Storage | PostgreSQL, pgvector, Alembic migrations and application file storage |
+| AI and ML | Gemini, configurable Ollama or OpenAI-compatible providers, Sentence Transformers, retrieval-augmented generation, faster-whisper and optional ranking dependencies |
+| Execution and operations | Docker, optional Redis and workers, Prometheus, Grafana and Caddy |
 
-* User management
-* Company management
-* Monitoring platform activities
-* Fraud detection
-* Managing restricted users
-* Platform analytics
+PostgreSQL stores the durable execution jobs and results. Redis supports coordination in distributed mode. See [System design](SYSTEM_DESIGN.md) for trade-offs and [Distributed execution](DISTRIBUTED_EXECUTION.md) for worker configuration.
 
----
-
-# Intelligent Features
-
-## Resume Analysis
-
-The system automatically:
-
-* Extracts resume information
-* Compares resumes with job requirements
-* Calculates matching percentages
-* Identifies missing skills
-* Provides improvement suggestions
-
----
-
-## AI Skill Gap Analysis
-
-RecruitO helps candidates by:
-
-* Detecting missing technical skills
-* Finding resume weaknesses
-* Identifying knowledge gaps
-* Suggesting learning resources
-
----
-
-## AI Generated Assessment Tests
-
-When candidates satisfy minimum matching requirements:
-
-* AI generates 20 dynamic questions
-* Questions change for every attempt
-* Candidates must satisfy minimum passing criteria
-* Qualified candidates proceed to interviews
-
----
-
-## AI Powered Interviews
-
-Interview features include:
-
-* Built-in video interviews
-* Mandatory screen sharing
-* Tab switching detection
-* Interview recording
-* AI-based interview evaluation
-* Automated performance summaries
-
----
-
-## Mock Interview System
-
-Users can practice interviews using AI.
-
-The system evaluates:
-
-* Communication skills
-* Speech confidence
-* Technical responses
-* Resume understanding
-* Overall performance
-
-Outputs include:
-
-* Performance score
-* Weakness analysis
-* Suggestions for improvement
-
----
-
-# Recruitment Workflow
+<details>
+<summary>Repository layout</summary>
 
 ```text
-User Registration
-       ↓
-Resume Upload
-       ↓
-AI Resume Analysis
-       ↓
-Skill Gap Detection
-       ↓
-Job Matching
-       ↓
-AI Assessment Test
-       ↓
-Interview Process
-       ↓
-Final Evaluation
+RecruitO/
+├── backend/
+│   ├── app/
+│   │   ├── main.py           FastAPI application and route registration
+│   │   ├── routes/           HTTP endpoints and access checks
+│   │   ├── services/         Recruitment, learning, AI and scoring logic
+│   │   ├── execution/        Code execution jobs and worker coordination
+│   │   └── models.py         Database mappings
+│   ├── alembic/versions/     Schema revisions and catalogue seeds
+│   ├── docker/               API, worker and code runner images
+│   ├── tests/                Unit, workflow, browser and load tests
+│   └── qa_recruitment_data.py  Isolated PostgreSQL test launcher
+├── frontend/
+│   ├── src/pages/            Candidate, company and admin screens
+│   ├── src/components/       Shared interface components
+│   ├── src/lib/              API client and browser utilities
+│   └── public/product/       Dashboard previews
+└── infra/                    Local orchestration, monitoring and production stack
 ```
 
-Companies can replace the steps after an application with their own stages. See [RECRUITMENT_PIPELINE.md](RECRUITMENT_PIPELINE.md). These features need database revision `0043_offers_joining`.
+</details>
 
-Code is accepted at once and graded by workers. See [DISTRIBUTED_EXECUTION.md](DISTRIBUTED_EXECUTION.md) for how it works and how to start it, [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) for the reasoning, and [PERFORMANCE_BENCHMARKS.md](PERFORMANCE_BENCHMARKS.md) for measurements. This needs database revision `0044_execution_jobs`.
+## Run locally
 
----
+These PowerShell instructions assume a Windows checkout. Start in the repository root. **Already configured?** Go to [Start the application](#start-the-application). Keep the existing environment file and database.
 
-# Match Scoring
+### First-time setup
 
-RecruitO scores a resume against a job using two independent, explainable
-signals. New applications are scored on a stored copy of the submitted resume and job.
-Requirement-level matching is described in [RESUME_INTELLIGENCE.md](RESUME_INTELLIGENCE.md).
-The order of recommended jobs is a separate score, described in [JOB_RECOMMENDATIONS.md](JOB_RECOMMENDATIONS.md).
-Per-application results are exposed via:
+Use Python 3.13 and Node.js 24 with npm to match the deployment images. Install PostgreSQL 17 with the **pgvector** extension available on the server. Docker Desktop with Linux containers is needed for sandboxed programming tasks. Allow disk space for model downloads and Docker images.
 
-* `GET /applications/{id}/skill-gap` — matched vs. missing required skills.
-* `GET /applications/{id}/semantic-match` — embedding-based similarity.
-
-## 1. ATS Match Score (rule-based, unchanged)
-
-`backend/app/services/resume_parser.py::compute_match_score` returns a 0-100
-score as a weighted combination of two fixed components:
-
-```text
-skill_component    = (matched required skills / total required skills) * 70
-keyword_component  = (matched description keywords / total description keywords) * 30
-match_score        = round(skill_component + keyword_component)         # 0-100
+```powershell
+git clone https://github.com/RutujaaaPathak/RecruitO.git
+Set-Location RecruitO
+Set-Location backend
+py -3.13 -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path -LiteralPath .env)) {
+    Copy-Item -LiteralPath .env.example -Destination .env
+}
+Set-Location ..\frontend
+npm.cmd ci
+Set-Location ..
 ```
 
-When a job has no explicit skill list, the skill component is derived from
-known skills in the resume that also appear in the job description (capped at
-70). Matching is case-insensitive and tolerant to punctuation/hyphenation
-variants via the shared skill vocabulary.
+Use the package lock in **frontend/**. For supervised ranking experiments, install the additional dependencies in [requirements-ranking.txt](backend/requirements-ranking.txt) as described in the [ranking guide](backend/RANKING.md).
 
-## 2. Semantic Match Score (embedding-based, independent)
+### Configure the backend
 
-`backend/app/services/semantic_matcher.py::compute_semantic_score` uses a
-Sentence Transformer model (`all-MiniLM-L6-v2`, local — no external LLM/API) to
-encode the resume text and the job description and compare them with cosine
-similarity:
+Edit the local `backend/.env` using [the template](backend/.env.example) as a starting point. Replace placeholders. Some optional integrations require adding keys to the file.
 
-```text
-embed_resume = SentenceTransformer(resume_text)
-embed_job    = SentenceTransformer(job_description)
-cosine       = dot(normalize(embed_resume), normalize(embed_job))   # clamped to [0, 1]
-semantic_score = round(cosine * 100)                                # 0-100
+| Setting | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection URL for the intended database. Use a dedicated development database and role. |
+| `SECRET_KEY` | Required JWT signing secret. Generate a unique, random value of at least 32 characters. Keep it stable across API instances. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Used by the optional first-admin seed command. Use a unique password. |
+| `EMAIL_ADDRESS`, `EMAIL_PASSWORD` | SMTP credentials for verification codes and account recovery. Use a test mailbox during development. |
+| `CORS_ORIGINS` | Comma-separated browser origins. Include the exact protocol, hostname and port used by the frontend. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini-enabled generation. Set a model available to your Google project. Quotas and feature-specific fallbacks vary. |
+| `AI_PROVIDER` | Choose `ollama` with `OLLAMA_BASE_URL` and `OLLAMA_MODEL`, or `openai_compatible` with `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` for the shared provider. |
+| `YOUTUBE_API_KEY` | Optional YouTube Data API discovery. Curated resources remain accessible without a key. |
+| `RECRUITO_ML_EMAIL` | Keep `off` to disable ML incident emails. This setting does not disable account verification emails. |
+
+Keep credentials out of Git, screenshots, test fixtures and browser code. Values prefixed with `VITE_` are visible to browsers. Use `VITE_API_URL` only for the public API address when overriding the development default or the production `/api` path.
+
+### Initialize a new database
+
+Create an **empty** database and a role with the permissions needed for schema creation. Ensure the server has pgvector installed and either enable `vector` in the target database or allow the migration role to enable it. Confirm that `DATABASE_URL` points to this new database.
+
+```powershell
+Set-Location backend
+.\venv\Scripts\python.exe -m alembic heads
+.\venv\Scripts\python.exe -m alembic upgrade head
+# Optional, after configuring the first administrator
+.\venv\Scripts\python.exe -m app.seed_admin
+Set-Location ..
 ```
 
-The semantic score is returned **alongside** the ATS score and never modifies
-it. If the model cannot be loaded (offline / first-run), the service falls back
-to a deterministic hashed term-frequency embedding so the pipeline still works.
-Skill-gap analysis keeps using the rule-based skill matching described in task 1.
+**Existing installation:** compare `alembic current` with `alembic heads` from the backend directory using the virtual environment. Review pending migrations, obtain approval and verify a backup before upgrading. A server start can create missing tables on an unversioned database. Use the migration chain for catalogue seeds and schema changes.
 
----
+### Start the application
 
-# AI Career Recommendations
+Open two terminals at the repository root. Start PostgreSQL first.
 
-`GET /applications/{id}/career-recommendations` produces a personalized career
-plan for a candidate against a target job:
+**Terminal 1 — FastAPI**
 
-```text
-Resume + Target Job
-        ↓
-matched skills + missing skills   (from the skill-gap analyzer, unchanged)
-        ↓
-LLM (backend-only)
-        ↓
-structured, Pydantic-validated JSON plan
+```powershell
+Set-Location backend
+.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The plan includes **priority skills to learn**, an **explanation for each skill
-gap**, a **suggested learning path**, **relevant project ideas**, and **resume
-improvement suggestions**. It is grounded in the existing signals: the matched
-and missing skills from `analyze_skill_gap`, the stored ATS `match_score`, and
-a freshly computed `semantic_score`.
+**Terminal 2 — React**
 
-The resume text is sent to the LLM only when the candidate allows it for that request
-(`?allow_ai=true`). Otherwise the built-in rules write the plan.
-
-## Configuring the LLM (required for AI-generated plans)
-
-Add the backend-only API key to `backend/.env` (copy `.env.example`):
-
-```dotenv
-LLM_API_KEY=sk-your-backend-only-api-key
-LLM_BASE_URL=https://api.openai.com/v1   # any OpenAI-compatible endpoint
-LLM_MODEL=gpt-4o-mini
-LLM_TIMEOUT=60
+```powershell
+Set-Location frontend
+npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-The key is read exclusively from the backend environment and is **never
-exposed to the frontend**: the browser only talks to our `/applications/...`
-endpoints, which return the validated plan (which never contains the key). The
-client is provider-agnostic (OpenAI, Azure OpenAI, OpenRouter, local servers).
+| Local endpoint | What to check |
+| --- | --- |
+| [RecruitO](http://127.0.0.1:5173/) | Landing page, sign-in and role-specific dashboards |
+| [OpenAPI documentation](http://127.0.0.1:8000/docs) | Available routes, request schemas and authorization requirements |
+| [Liveness](http://127.0.0.1:8000/health/live) | API process responds |
+| [Readiness](http://127.0.0.1:8000/health/ready) | Inspect the response body for database, worker or migration issues. A degraded service may still return HTTP 200. |
 
-## Graceful degradation
+Use Ctrl+C in each terminal to stop the development servers. The first model-backed request may take longer while weights load.
 
-If `LLM_API_KEY` is unset, the provider errors, or the response cannot be
-parsed into the expected structure, the endpoint does **not** fail: it returns
-deterministic rule-based recommendations derived from the skill-gap analysis,
-with `generated_by="fallback"` and a `notice` explaining why. A successful LLM
-call returns `generated_by="llm"`. No RAG/retrieval is used yet; all context is
-provided inline in the prompt.
+### Enable coding and interview features
 
----
+For local code execution, start Docker and build the existing runner from the repository root.
 
-# Technology Stack
+```powershell
+docker build -t recruito-code-runner:latest ./backend/docker/code-runner
+```
 
-## Frontend
+For distributed grading, follow the [worker startup guide](DISTRIBUTED_EXECUTION.md). The supplied PowerShell scripts use the database configured in the backend. Check the target before starting workers.
 
-* React
-* TypeScript
-* Tailwind CSS
+For spoken interviews, use a browser with microphone and camera permissions on a loopback address or HTTPS. Check the input device, preview and live transcript before submitting. Model availability and browser permissions can affect transcription.
 
-## Backend
+## Run tests
 
-* FastAPI
-* Python
+The Windows QA launcher uses PostgreSQL 17 tools and a temporary cluster. Install pgvector for that PostgreSQL installation. Run one suite per invocation from **backend/** using synthetic data. Review optional live-provider and load-test flags before using them because they can consume quota or significant machine resources.
 
-## Database
+```powershell
+.\venv\Scripts\python.exe -B qa_recruitment_data.py --help
+.\venv\Scripts\python.exe -B qa_recruitment_data.py --roadmap
+.\venv\Scripts\python.exe -B qa_recruitment_data.py --learning
+.\venv\Scripts\python.exe -B qa_recruitment_data.py --hiring
+```
 
-* PostgreSQL 17 with pgvector 0.8 or newer
+Other suites include `--resumes`, `--projects`, `--discovery`, `--schedule`, `--adaptive`, `--similarity` and `--execution`. See the linked feature guides for browser, Docker and model prerequisites.
 
-## Code Execution
+From **frontend/**, check linting and compile the production bundle.
 
-* Docker sandboxes
-* Optional: Redis and Celery workers, Prometheus and Grafana
+```powershell
+npm.cmd run lint
+npm.cmd run build
+npm.cmd run preview
+```
 
-## AI Components
+The build writes to `frontend/dist/`. Preview serves the built files. An API proxy or a build-time `VITE_API_URL` is needed for API calls outside the supplied production stack.
 
-* Resume Parsing
-* NLP Models
-* Recommendation Engine
-* Generative AI
-* Skill Matching System
+## Deploy
 
-## Authentication
+The [deployment guide](DEPLOYMENT.md) describes the [single-server Docker Compose stack](infra/production/compose.yml). Caddy serves the web app over HTTPS and forwards API requests. Separate services handle migrations, API traffic, workers, immediate code execution, PostgreSQL and Redis.
 
-* JWT Authentication
+Before accepting real users:
 
----
+- Review the migration service. It upgrades the database and seeds the first administrator on startup. Back up the database and persistent files, then test restoration separately.
+- Use fresh production secrets. Rotate any credential that has appeared in tracked files or Git history. Keep the database, Redis and Docker control interfaces private.
+- Configure HTTPS, allowed origins, email delivery, AI quotas and monitoring. Test camera permissions and sandbox isolation on the target host.
+- Set `CONTACT_EMAIL` for the privacy page at `/privacy`, and have its text checked for your country. Verify role access with separate candidate, company and administrator accounts.
+- Paid plans are shown as coming soon. Payment collection and paid subscription enforcement are not implemented.
 
-# Future Scope
+## Troubleshooting
 
-* Real-time AI career mentor
-* Multi-language support
-* Advanced fraud detection
-* Email and calendar delivery for hiring events
-* Electronic signatures for offers
+| Symptom | First check |
+| --- | --- |
+| API refuses to start | Verify the virtual environment, database address and signing secret. Check for a placeholder or a key shorter than 32 characters. |
+| Missing tables or empty catalogues | Compare the connected database revision with the code's migration head. Review migration history before changing the database. |
+| Browser reports a failed request | Confirm the API is live, verify the frontend API URL and match the exact browser origin in `CORS_ORIGINS`. |
+| No verification code | Check the test mailbox, SMTP configuration and provider restrictions. |
+| AI generation fails or falls back | Check provider choice, model access, network connectivity and quota. For Ollama, check that the local service can load the chosen model. |
+| Code stays queued | Check Docker, the runner image and worker health. In distributed mode inspect Redis and execution jobs. |
+| Video or audio is unavailable | Check browser and operating-system permissions, the active device and the secure origin. |
 
----
+## Documentation
 
-# Project Goal
+| Area | Guides |
+| --- | --- |
+| Candidate matching | [Resume intelligence](RESUME_INTELLIGENCE.md) · [Job recommendations](JOB_RECOMMENDATIONS.md) · [Talent discovery](CANDIDATE_DISCOVERY.md) |
+| Learning | [Career roadmap](CAREER_ROADMAP.md) · [Adaptive learning](ADAPTIVE_LEARNING.md) · [Roadmap load tests](CAREER_ROADMAP_LOAD.md) |
+| Practical evidence | [Project mentor](PROJECT_MENTOR.md) · [GitHub evidence](GITHUB_SKILL_VERIFICATION.md) · [Skill verification](backend/SKILL_VERIFICATION.md) |
+| Hiring | [Recruitment pipeline](RECRUITMENT_PIPELINE.md) · [Scheduling](INTERVIEW_SCHEDULING.md) · [Scheduling internals](backend/INTERVIEW_SCHEDULING.md) |
+| Assessments | [Adaptive assessments](backend/ADAPTIVE_ASSESSMENTS.md) · [Similarity audit](backend/similarity_verified/audit.md) · [Benchmark comparison](backend/similarity_blind_v7_final/comparison.md) |
+| ML and data | [Reviewer labels](backend/RELEVANCE_REVIEW.md) · [Ranking](backend/RANKING.md) · [Fairness](backend/FAIRNESS.md) · [Monitoring](backend/ML_MONITORING.md) · [Data pipelines](backend/RECRUITMENT_DATA.md) |
+| Engineering | [Design system](frontend/DESIGN_SYSTEM.md) · [Architecture](SYSTEM_DESIGN.md) · [Code execution](DISTRIBUTED_EXECUTION.md) · [Performance measurements](PERFORMANCE_BENCHMARKS.md) · [Deployment](DEPLOYMENT.md) |
 
-RecruitO aims to create an intelligent recruitment ecosystem where AI supports candidates throughout their career journey—from skill development to successful recruitment.
+## Contributors
 
----
+- Rutuja Pathak
+- Shrey Ruparel
 
-# Contributors
+## License
 
-* Rutuja Pathak
-* Shrey Ruparel
-
----
-
-# License
-
-This project is created for educational and learning purposes.
+RecruitO was created for education and learning. This repository does not currently include a standalone software license. Contact the contributors before redistributing the code.
