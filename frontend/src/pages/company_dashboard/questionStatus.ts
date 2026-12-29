@@ -26,27 +26,27 @@ export function questionReviewBadgeClass(
   status: AssessmentQuestionReviewStatus
 ): string {
   if (status === "approved") {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (status === "rejected") {
-    return "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400";
+    return "bg-bad-tint text-bad";
   }
-  return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400";
+  return "bg-warn-tint text-warn";
 }
 
 export function questionValidationBadgeClass(
   status: AssessmentQuestionValidationStatus
 ): string {
   if (status === "valid") {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (status === "invalid") {
-    return "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400";
+    return "bg-bad-tint text-bad";
   }
   if (status === "needs_review") {
-    return "bg-orange-100 text-orange-700 dark:bg-orange-500/20 dark:text-orange-400";
+    return "bg-warn-tint text-warn";
   }
-  return "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300";
+  return "bg-sunken text-ink";
 }
 
 export function validationNotesMessage(

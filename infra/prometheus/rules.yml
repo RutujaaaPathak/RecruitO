@@ -1,0 +1,20 @@
+# Shown in Prometheus and Grafana. Nothing is sent anywhere.
+groups:
+  - name: execution
+    rules:
+      - alert: NoCodeWorker
+        expr: sum(recruito_workers{docker="true",kind=~"local|celery"}) == 0
+        for: 1m
+        annotations: {summary: No worker can run code. Accepted answers wait in PostgreSQL.}
+      - alert: OfficialGradingStuck
+        expr: sum(recruito_jobs{klass="official",status=~"failed|timed_out|dead_lettered"}) > 0
+        for: 1m
+        annotations: {summary: An official answer needs an administrator. See System health.}
+      - alert: OfficialWaitLong
+        expr: recruito_job_wait_ms{klass="official",quantile="p95"} > 60000
+        for: 2m
+        annotations: {summary: Official answers wait longer than a minute. Add worker slots.}
+      - alert: RedisDown
+        expr: recruito_redis_up == 0
+        for: 1m
+        annotations: {summary: Redis is away. Work resumes when it returns.}

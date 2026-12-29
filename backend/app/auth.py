@@ -4,11 +4,12 @@ from datetime import datetime, timedelta, timezone
 # pyrefly: ignore [missing-import]
 from fastapi.security import OAuth2PasswordBearer
 # pyrefly: ignore [missing-import]
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import Session
 from app.deps import get_db
 from app import models
+from app.services.hiring import teams
 
 from app.config import load_env
 
@@ -64,7 +65,7 @@ def create_access_token(data: dict):
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db), request: Request = None):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -89,6 +90,9 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is suspended. Contact support.",
         )
+    if request is not None and user.role == models.RoleEnum.company:
+        # Members of a hiring team are limited to what their role allows.
+        teams.gate(db, user, request.method, request.url.path)
     return user
 
 class RoleChecker:

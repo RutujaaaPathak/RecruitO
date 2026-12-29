@@ -67,7 +67,7 @@ export function InterviewCamera({ onStream }: { onStream: (s: MediaStream | null
     <video ref={video} muted autoPlay playsInline aria-label="Camera preview"
       className="w-full max-h-52 rounded-xl bg-black object-contain" />
     {waiting && <p role="status">Allow camera and microphone access to begin.</p>}
-    {message && <p role="alert" className="text-amber-200">{message} <button type="button" className="underline" onClick={() => void connect()}>Retry access</button></p>}
+    {message && <p role="alert" className="text-warn">{message} <button type="button" className="underline" onClick={() => void connect()}>Retry access</button></p>}
   </div>;
 }
 
@@ -238,30 +238,39 @@ export default function VideoAnswerRecorder({ stream, enabled, endpoint, onBusy,
 
   const idle = phase === "review" || phase === "ready";
   return <section className="space-y-3 mt-4">
-    <p className="text-sm text-white/70">Speak in English for up to 3 minutes. Live text updates every few seconds. The RecruitO server transcribes audio locally. Gemini receives no audio. Avoid personal details. {localOnly ? "Your redacted transcript is evaluated locally when you move on or submit." : "Submit sends the reviewed, automatically redacted transcript to Gemini."}</p>
+    <div className="rounded-lg border border-line p-4 text-sm text-soft">
+      <h3 className="font-medium text-ink">How to answer</h3>
+      <ol className="mt-2 list-decimal space-y-1 pl-5">
+        <li>Click <strong className="font-medium text-ink">Start Recording</strong> and answer in English. You have up to 3 minutes.</li>
+        <li>Click <strong className="font-medium text-ink">Stop Recording</strong> when you finish.</li>
+        <li>Read the text of your answer. If something is wrong, click <strong className="font-medium text-ink">Retake Answer</strong>.</li>
+        <li>{localOnly ? "Move on to the next question or submit when you are happy with it." : <>Click <strong className="font-medium text-ink">Submit</strong> to get your score and feedback.</>}</li>
+      </ol>
+      <p className="mt-2">Tip: speak clearly in a quiet place, and leave out personal details such as phone numbers.</p>
+    </div>
     <div className="flex flex-wrap gap-3 items-center">
       {phase === "recording" ?
-        <button type="button" className="rounded-xl bg-red-600 px-4 py-3" onClick={() => finish.current()}>Stop Recording</button> :
-        <button type="button" className="rounded-xl bg-violet-600 px-4 py-3 disabled:opacity-50" disabled={!enabled || !stream || !idle} onClick={() => void start()}>
+        <button type="button" className="rounded-lg bg-red-600 px-4 py-3 text-white hover:bg-red-700" onClick={() => finish.current()}>Stop Recording</button> :
+        <button type="button" className="rounded-lg bg-brand px-4 py-3 text-on-brand hover:bg-brand-hover disabled:opacity-50" disabled={!enabled || !stream || !idle} onClick={() => void start()}>
           {phase === "review" ? "Retake Answer" : "Start Recording"}
         </button>}
-      <span role="status" className="text-sm text-white/75">
+      <span role="status" className="text-sm text-ink">
         {phase === "recording" ? "Recording " + seconds + "s / 180s" :
          phase === "processing" ? "Finalizing transcript..." :
          phase === "starting" ? "Starting microphone..." : !stream ? "Waiting for microphone" :
          phase === "review" && result ? "Review your answer before submitting." : ""}
       </span>
     </div>
-    <div className="rounded-xl bg-black/25 p-4">
-      <h3 className="font-medium text-violet-200">{result ? "Final transcript" : "Live transcript"}</h3>
+    <div className="rounded-lg bg-sunken p-4">
+      <h3 className="font-medium text-brand-ink">{result ? "Final transcript" : "Live transcript"}</h3>
       <p aria-live="polite" className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap">{live || "Your speech will appear here."}</p>
-      {result && <details className="mt-3 text-sm text-white/70">
-        <summary className="cursor-pointer">{localOnly ? "Redacted transcript for evaluation" : "Transcript sent to Gemini on submission"}</summary>
+      {result && localOnly && <details className="mt-3 text-sm text-soft">
+        <summary className="cursor-pointer">Redacted transcript for evaluation</summary>
         <p>{result.preview}</p>
       </details>}
     </div>
-    {error && <p role="alert" className="text-amber-300">{error}</p>}
+    {error && <p role="alert" className="text-warn">{error}</p>}
     {error && lastAudio.current && idle && <button type="button" className="underline" onClick={() => void finalize(lastAudio.current!, ++generation.current)}>Retry transcription</button>}
-    {url && <video aria-label="Review recording" className="w-full max-w-sm rounded-xl" controls playsInline src={url} />}
+    {url && <video aria-label="Review recording" className="w-full max-w-sm rounded-lg" controls playsInline src={url} />}
   </section>;
 }

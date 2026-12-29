@@ -45,8 +45,8 @@ def practice_results(db, uid):
 
 
 def profile(db, user, names, settings):
-    doc = db.query(m.Resume.parsed_text).filter(m.Resume.user_id==user.id).order_by(
-        m.Resume.uploaded_at.desc(),m.Resume.id.desc()).limit(1).scalar()
+    from app.services.resume_versions import active_text       # Imported here because it uses the roadmap clock.
+    doc = active_text(db,user.id)
     origins = defaultdict(set)
     for name, labels in claims(user.skills,doc).items():
         origins[key(name)].update(labels)

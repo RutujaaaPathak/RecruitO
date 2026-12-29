@@ -1049,7 +1049,8 @@ def build_question_row(
         # Private until submission. The public question DTO never reads evaluation.
         evaluation=({"reference_points": question_result.get("reference_points"),
                      "template": question_result.get("template"),
-                     "alternatives": question_result.get("alternatives")}
+                     "alternatives": question_result.get("alternatives"),
+                     **{k: question_result[k] for k in ("topic", "fixed") if k in question_result}}
                     if question_result.get("reference_points") or question_result.get("template") else None),
     )
 
@@ -1129,7 +1130,7 @@ _ROUNDS = {
     ],
     "hr": [
         ("communication", "introduction", "How would you introduce yourself and explain your fit for [ROLE]?"),
-        ("work_experience", "strength", "Which strength would help you in [ROLE]? Give an example involving [SKILL]."),
+        ("work_experience", "strength", "Which personal strength would help you in [ROLE]? Give an example of when you used it."),
         ("motivation", "weakness", "Which weakness are you working on, and how will you measure improvement?"),
         ("motivation", "goals", "How does [ROLE] fit your career goals over the next two years?"),
         ("behavioral", "teamwork", "Describe your contribution to a team project. How did you help others succeed?"),
@@ -1161,8 +1162,11 @@ def _round_templates(kind, count):
                 {"role": "system", "content": technical_grading.PROMPT if kind == "technical" else (
                     'Return JSON {"questions":["question?", ...]} only. Write one distinct concise '
                     'HR interview question per entry in order. Each entry gives a topic and an example. '
-                    'Vary the scenario. Preserve all literal [SKILL] and [ROLE] placeholders. '
-                    'Never invent personal facts or names. Focus on behavior, not technical trivia. '
+                    'Vary the scenario. [ROLE] is replaced later by a job title, so keep it where the example has it '
+                    'and write "the [ROLE] position". Never write [SKILL]. '
+                    'Never invent personal facts or names. Ask only what an HR interviewer asks: background, motivation, '
+                    'strengths, teamwork, conflict, pressure and growth. Never ask how a tool, language or '
+                    'system works, and never ask for a technical explanation. '
                     'No numbering or answers. End every HR question with a question mark.')},
                 {"role": "user", "content": kind + " interview " + json.dumps(topics)},
             ], temperature=0.35 if kind == "technical" else 0.65)
@@ -1185,12 +1189,13 @@ def _hr_prompt(text, default):
         text = "Could you " + text[0].lower() + text[1:].rstrip(".") + "?"
     if "[ROLE]" in default and "[ROLE]" not in text:
         text += " Relate your answer to [ROLE]."
-    if "[SKILL]" in default and "[SKILL]" not in text:
-        text += " Consider an example involving [SKILL]."
+    # "the Backend Developer" is a person. The question means the job.
+    text = re.sub(r"\b(the|this|our) \[ROLE\](?! (?:role|position|job|team|opening))", r"\1 [ROLE] position", text, flags=re.I)
     return text
 
 
 def round_questions(ctx, kind, count):
+    from app.services import resume_terms
     from app.services.resume_parser import extract_skills_from_text
 
     plan = _ROUNDS[kind]
@@ -1200,7 +1205,7 @@ def round_questions(ctx, kind, count):
                   *extract_skills_from_text(ctx.resume_text or ""), *ctx.job_skills]:
         if isinstance(value, str) and value.strip():
             skills.setdefault(value.strip().casefold(), value.strip()[:80])
-    choices = list(skills.values()) or ["a technology of your choice"]
+    choices = [s for s in skills.values() if resume_terms.canonical(s) not in resume_terms.SOFT] or ["a technology of your choice"]
     example = next((line.strip() for line in (ctx.resume_text or "").splitlines()
                     if 25 <= len(line.strip()) <= 240 and not re.search(r"@|https?://|\d{7}", line)
                     and re.search(r"\b(built|developed|implemented|led|designed|created|improved)\b", line, re.I)), "")
@@ -1221,6 +1226,8 @@ def round_questions(ctx, kind, count):
                     text += " Consider the role of [ROLE]."
         if kind == "hr":
             text = _hr_prompt(text, default)
+            if isinstance(text, str) and ("[SKILL]" in text or resume_terms.names(text) - resume_terms.SOFT):
+                text = None  # A tool or language does not belong in the HR interview.
         valid = (isinstance(text, str) and 15 <= len(text) <= 500 and "?" in text
                  and text.strip().lower() not in seen
                  and not re.search(r"[\[\]{}]", text.replace("[SKILL]", "").replace("[ROLE]", ""))
@@ -1257,7 +1264,8 @@ def evaluate_round(ctx, question, answer, kind):
     focus = (_tokens(question.question_text.split(" You can draw")[0]) - stop) & words
     skills = [s for s in ctx.profile_skills + ctx.job_skills + ctx.matched_skills
               if _has_skill(answer, s) and _has_skill(question.question_text, s)]
-    topic = _ROUNDS[kind][question.question_index % len(_ROUNDS[kind])][1]
+    topic = ((getattr(question, "evaluation", None) or {}).get("topic")
+             or _ROUNDS[kind][question.question_index % len(_ROUNDS[kind])][1])
     meaningful = len(words - stop) >= 5 and words != _tokens(question.question_text)
 
     def mentions(pattern):
@@ -1280,6 +1288,7 @@ def evaluate_round(ctx, question, answer, kind):
             "conflict": ("listen|agree|discuss|compromise|resolv", "Describe how you listened and reached agreement."),
             "pressure": ("prioriti|urgent|deadline|communicat", "Explain your priority rule and who you informed."),
             "feedback": ("feedback|chang|learn|adapt", "Show how feedback changed your approach."),
+            "resume": (r"\b(?:i|my)\b", "Say what you did yourself and what came of it."),
         }
         pattern, tip = cues[topic]
         on_topic = mentions(pattern)
@@ -1329,13 +1338,27 @@ def evaluate_round(ctx, question, answer, kind):
     }
 
 
+def _round_summary(pairs):
+    """What the scores say, in plain words and only from the stored answers."""
+    if not pairs:
+        return "No question was answered, so there is nothing to assess yet."
+    def named(pair):
+        return pair["question"].split(" You can draw on")[0].strip()
+    text = f"You answered {len(pairs)} question{'s' if len(pairs) > 1 else ''}."
+    best, worst = max(pairs, key=lambda p: p["score"]), min(pairs, key=lambda p: p["score"])
+    if best["score"] == worst["score"]:
+        return text + f" {'Every answer' if len(pairs) > 1 else 'It'} scored {best['score']}/10."
+    return (text + f' Your best answer was to "{named(best)}" ({best["score"]}/10).'
+            f' The one to work on first is "{named(worst)}" ({worst["score"]}/10).')
+
+
 def round_report(ctx, pairs, kind):
     result = fallback_report(ctx, pairs)
     result["notice"] = "Local practice score based on submitted answers only. Each answer has equal weight."
     if kind == "technical" and pairs:
         checked = sum(p.get("method") == "local_nli" for p in pairs)
         result["notice"] = (
-            f"{checked} of {len(pairs)} answers compared locally with Gemini references. "
+            f"{checked} of {len(pairs)} answers compared with a model answer. "
             "Each submitted answer counts equally. Scores are practice estimates."
         )
         if checked < len(pairs):
@@ -1343,11 +1366,12 @@ def round_report(ctx, pairs, kind):
     reviewed = sum(p.get("method") == "gemini_voice" for p in pairs)
     if reviewed:
         result["generated_by"] = "llm"
-        result["notice"] = (f"Gemini graded {reviewed} of {len(pairs)} submitted transcripts. "
-                            "Other answers use local estimates. Each answer counts equally.")
+        result["notice"] = (f"AI scored {reviewed} of {len(pairs)} answers. "
+                            + ("The others use a simpler estimate. " if reviewed < len(pairs) else "")
+                            + "Each answer counts equally.")
     tips = list(dict.fromkeys(tip for pair in sorted(pairs, key=lambda x: x["score"])
                              for tip in pair["weaknesses"][:2]))
     result["recommended_topics"] = (tips + (ctx.missing_skills if kind == "technical" else []))[:5] or [
         "Practice a concise second example for each question."]
-    result["summary"] = f"Answered {len(pairs)} questions. Review your responses and practice the suggested improvements."
+    result["summary"] = _round_summary(pairs)
     return result

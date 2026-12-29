@@ -66,6 +66,18 @@ AUTO_BUILD_IMAGE = os.getenv("CODE_RUNNER_AUTO_BUILD", "1").lower() not in (
     "no",
 )
 
+# A worker inside a container shares files with the sandboxes through this named volume,
+# because Docker resolves bind mounts on its own host. Unset: plain host folders.
+EXCHANGE_VOLUME = os.getenv("CODE_RUNNER_VOLUME", "")
+EXCHANGE_DIR = os.getenv("CODE_RUNNER_EXCHANGE", "/exchange")
+# On a server the API has no access to Docker. It asks app/execution/runner.py at this address. Unset: run here.
+RUNNER_URL = os.getenv("CODE_RUNNER_URL", "").strip().rstrip("/")
+# Marks our own sandboxes, so that a cleanup never touches another container.
+SANDBOX_LABEL = "recruito.sandbox"
+SANDBOX_GROUP = re.sub(r"[^A-Za-z0-9_.-]", "", os.getenv("CODE_RUNNER_GROUP", "local")) or "local"
+MAX_SCRATCH_MB = 256
+MAX_SCRATCH_FILES = 2000
+
 _CREATE_TIMEOUT = 30
 _CLI_TIMEOUT = 60
 _BUILD_TIMEOUT = 600
@@ -243,7 +255,23 @@ def _ensure_environment(*, refresh: bool = False) -> None:
 
 def prepare_code_runner() -> None:
     """Confirm the daemon and image are ready before starting a timed paper."""
+    if RUNNER_URL:
+        _ask_runner("GET", "/ready", 90)
+        return
     _ensure_environment(refresh=True)
+
+
+def _ask_runner(method: str, path: str, timeout: float, body: Optional[dict] = None) -> dict:
+    import httpx
+
+    headers = {"Authorization": "Bearer " + os.getenv("CODE_RUNNER_TOKEN", "")}
+    try:
+        answer = httpx.request(method, RUNNER_URL + path, json=body, headers=headers,
+                               timeout=httpx.Timeout(timeout, connect=5), trust_env=False)
+        answer.raise_for_status()
+        return answer.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise SandboxUnavailableError(f"Code runner did not answer: {type(exc).__name__}") from None
 
 
 def _set_dir_permissions(path: str, mode: int) -> None:
@@ -273,6 +301,65 @@ def _read_capped_file(path: str, max_bytes: int = MAX_OUTPUT_BYTES) -> str:
     except OSError:
         return ""
     return _truncate(data.decode("utf-8", errors="replace"), max_bytes)
+
+
+def _mounts(workspace_dir: str, scratch_dir: str) -> List[str]:
+    """Only this job's two folders are visible in the container."""
+    if not EXCHANGE_VOLUME:
+        return ["-v", f"{workspace_dir}:/workspace:ro", "-v", f"{scratch_dir}:/scratch"]
+    args = []
+    for path, target, extra in ((workspace_dir, "/workspace", ",readonly"), (scratch_dir, "/scratch", "")):
+        part = Path(path).relative_to(EXCHANGE_DIR).as_posix()
+        args += ["--mount", f"type=volume,src={EXCHANGE_VOLUME},dst={target},volume-subpath={part}{extra}"]
+    return args
+
+
+def _overfull(folder: str) -> bool:
+    """The file size limit is per file, so many files could still fill the disk."""
+    size = count = 0
+    pending = [folder]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > MAX_SCRATCH_FILES:
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    else:
+                        size += entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+        if size > MAX_SCRATCH_MB * 1024 * 1024:
+            return True
+    return False
+
+
+def _wait(proc, scratch_dir: str, timeout: float):
+    """Wait for the container and stop it when it writes too much. Returns (stdout, stderr, too much)."""
+    end = time.monotonic() + timeout
+    while True:
+        left = end - time.monotonic()
+        try:
+            return (*proc.communicate(timeout=max(0.01, min(0.25, left))), False)
+        except subprocess.TimeoutExpired:
+            if left <= 0.25:
+                raise
+            if _overfull(scratch_dir):
+                return b"", b"", True
+
+
+def sweep_sandboxes(older_seconds: int = 900) -> int:
+    """Remove sandboxes that a killed worker of this group left behind."""
+    rc, out, _ = _run_cli(["docker", "ps", "-a", "--no-trunc", "--filter", f"label={SANDBOX_LABEL}={SANDBOX_GROUP}",
+                           "--format", '{{.ID}} {{.Label "recruito.started"}}'])
+    removed = 0
+    for line in out.splitlines() if rc == 0 else []:
+        name, _, started = line.partition(" ")
+        if started.isdigit() and time.time() - int(started) > older_seconds:
+            removed += _run_cli(["docker", "rm", "-f", name], timeout=_CREATE_TIMEOUT)[0] == 0
+    return removed
 
 
 def _docker_exec(
@@ -309,6 +396,10 @@ def _docker_exec(
         "--network",
         "none",
         "--read-only",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--label", f"{SANDBOX_LABEL}={SANDBOX_GROUP}",
+        "--label", f"recruito.started={int(time.time())}",
         "--user",
         f"{CONTAINER_USER}:{CONTAINER_USER}",
         "--memory",
@@ -323,10 +414,7 @@ def _docker_exec(
         f"fsize={output_limit_bytes}:{output_limit_bytes}",
         "--tmpfs",
         f"/tmp:rw,size={CONTAINER_TMPFS_SIZE},mode=1777",
-        "-v",
-        f"{workspace_dir}:/workspace:ro",
-        "-v",
-        f"{scratch_dir}:/scratch",
+        *_mounts(workspace_dir, scratch_dir),
     ]
     for key, value in (env or {}).items():
         create_args.extend(["-e", f"{key}={value}"])
@@ -358,7 +446,12 @@ def _docker_exec(
                 creationflags=_CREATE_FLAGS,
             )
             try:
-                attach_out, attach_err = proc.communicate(timeout=timeout if separate_create else timeout + 10)
+                attach_out, attach_err, flooded = _wait(proc, scratch_dir, timeout if separate_create else timeout + 10)
+                if flooded:
+                    _run_cli(["docker", "kill", name], timeout=_CREATE_TIMEOUT)
+                    proc.kill()
+                    proc.wait()
+                    return "", "Output limit exceeded", 153, int((time.monotonic() - start) * 1000), False
                 completed = proc.returncode == 0
             except subprocess.TimeoutExpired:
                 proc.kill()
@@ -544,12 +637,15 @@ def _run_python(
     memory_limit_mb: int,
     time_limit: float,
     result: ExecutionResult,
+    progress=None,
 ) -> None:
     command = (
         "python3 -u -B -I /workspace/solution.py "
         "< /scratch/input.txt > /scratch/stdout.txt 2> /scratch/stderr.txt"
     )
     for i, tc in enumerate(test_cases):
+        if progress:
+            progress("running", i, len(test_cases))
         stdout, stderr, rc, time_ms, timed_out = _run_container_case(
             command,
             tc.get("input", ""),
@@ -609,9 +705,12 @@ def _run_compiled(
     memory_limit_mb: int,
     time_limit: float,
     result: ExecutionResult,
+    progress=None,
 ) -> None:
     """Shared runner for Java / C++ after successful compilation."""
     for i, tc in enumerate(test_cases):
+        if progress:
+            progress("running", i, len(test_cases))
         stdout, stderr, rc, time_ms, timed_out = _run_container_case(
             command,
             tc.get("input", ""),
@@ -709,12 +808,16 @@ def execute_code(
     time_limit: float = DEFAULT_TIME_LIMIT_SECONDS,
     memory_limit_mb: int = DEFAULT_MEMORY_LIMIT_MB,
     *, build_scope: tuple[int, int, int] | None = None,
+    progress=None,
 ) -> ExecutionResult:
     """Execute candidate *code* in *language* against *test_cases* inside an
     isolated Docker sandbox.
 
     Each test-case dict must have ``"input"`` and ``"expected"`` string keys.
     Returns an ``ExecutionResult`` with per-case pass/fail details.
+
+    ``progress(stage, done, total)`` is called before each step. It may raise
+    to stop: the workspace is removed and nothing is returned.
     """
     validate_code(code, language)
     result = ExecutionResult()
@@ -722,13 +825,24 @@ def execute_code(
     if not test_cases:
         return result
 
+    if RUNNER_URL:
+        try:
+            data = _ask_runner("POST", "/run", 150 + len(test_cases) * (time_limit + 5), dict(
+                language=language, code=code, time_limit=time_limit, memory=memory_limit_mb,
+                cases=[dict(input=c["input"], expected=c["expected"]) for c in test_cases]))
+        except SandboxUnavailableError as exc:
+            return _sandbox_failure_result(test_cases, str(exc))
+        return ExecutionResult(**{**data, "test_results": [TestCaseResult(**r) for r in data["test_results"]]})
+
     try:
         _ensure_environment()
     except SandboxUnavailableError as exc:
         return _sandbox_failure_result(test_cases, str(exc))
 
-    with tempfile.TemporaryDirectory(prefix="recruito_code_") as tmp_base:
+    with tempfile.TemporaryDirectory(prefix="recruito_code_", dir=EXCHANGE_DIR if EXCHANGE_VOLUME else None) as tmp_base:
         workspace_dir, scratch_dir = _prepare_workdirs(tmp_base)
+        if progress and language != "python":
+            progress("compiling", 0, len(test_cases))
 
         # ------------------------------------------------------------------
         # Python
@@ -742,6 +856,7 @@ def execute_code(
                 memory_limit_mb,
                 time_limit,
                 result,
+                progress,
             )
 
         # ------------------------------------------------------------------
@@ -782,6 +897,7 @@ def execute_code(
                 memory_limit_mb,
                 time_limit,
                 result,
+                progress,
             )
 
         # ------------------------------------------------------------------
@@ -818,6 +934,7 @@ def execute_code(
                 memory_limit_mb,
                 time_limit,
                 result,
+                progress,
             )
 
     if result.error:

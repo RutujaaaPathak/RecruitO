@@ -86,6 +86,11 @@ def test_schedule(tmp_path):
             == 0
         )
         db.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        # Newer tables that point at interviews are added after the migration.
+        later = {t for t in m.Base.metadata.sorted_tables if t.name in ("interviews", "interview_calendars", "interview_events")}
+        for t in m.Base.metadata.sorted_tables:
+            if any(f.column.table in later for f in t.foreign_keys):
+                later.add(t)
         m.Base.metadata.create_all(
             db,
             tables=[
@@ -93,6 +98,7 @@ def test_schedule(tmp_path):
                 for t in m.Base.metadata.sorted_tables
                 if t.name
                 not in ("interviews", "interview_calendars", "interview_events")
+                and t not in later
             ],
         )
         # Construct the prior table shape without altering an existing database.
@@ -138,6 +144,7 @@ def test_schedule(tmp_path):
     cfg = Config("alembic.ini")
     command.stamp(cfg, "0028_ml_preferences")
     command.upgrade(cfg, "0029_interview_schedule")
+    m.Base.metadata.create_all(engine)
     with SessionLocal() as db:
         row = db.query(m.Interview).one()
         assert row.round_number == 1 and row.notes == "legacy"
@@ -282,6 +289,10 @@ def browser_check(client, headers):
             ).to_be_visible()
             print("SCHED browser mobile accept, request, availability passed")
             owner.goto("http://127.0.0.1:5173/company/interview")
+            expect(
+                owner.get_by_text("Candidate: reschedule requested", exact=True)
+            ).to_be_visible()
+            owner.get_by_role("button", name="Sessions and calendars").click()
             expect(
                 owner.get_by_text("Round 1 · reschedule requested", exact=True)
             ).to_be_visible()

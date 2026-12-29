@@ -52,7 +52,7 @@ export function TodayPlan({path,go,resources,changed}:{
     </>;
   }
   return <section className={panel+" space-y-4"}>
-    <h2 className="text-xl font-semibold">Today's study plan</h2>
+    <h2 className="text-lg font-semibold">Today's study plan</h2>
     <LoadState error={error} loading={!data && busy && "Planning your day..."} retry={reload}/>
     {data && <>
       <p className={muted}>{day(data.day)} · {data.planned} of {data.minutes} minutes planned · {data.finished} minutes done</p>
@@ -67,7 +67,7 @@ export function TodayPlan({path,go,resources,changed}:{
       {!data.items.length && <p>{data.rest?"Enjoy the break. Set your minutes above to study anyway.":"Nothing is due today. Set your minutes above or open Adaptive Practice."}</p>}
       <ol className="space-y-3">{data.items.map(i=><li key={i.key} className={inset+" space-y-2 text-sm"}>
         <div className="flex flex-wrap items-center gap-2">
-          {i.done?<CheckCircle2 size={18} className="text-emerald-600 dark:text-emerald-400" aria-hidden/>:<Circle size={18} className="text-slate-400" aria-hidden/>}
+          {i.done?<CheckCircle2 size={18} className="text-good" aria-hidden/>:<Circle size={18} className="text-soft" aria-hidden/>}
           <h3 className="font-semibold">{i.title}</h3><Badge>{labels[i.kind]}</Badge><span className={muted}>{i.minutes} min{i.done?" · Done":""}</span>
         </div>
         <p>{i.detail}</p><p className={muted}>Why · {i.reason}</p>

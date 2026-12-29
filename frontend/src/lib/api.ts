@@ -2,7 +2,11 @@ import { useAuthStore, isTokenExpired } from "../store/AuthStore";
 
 export class NetworkError extends Error {}
 
-export const BASE_URL = "http://127.0.0.1:8000";
+/**
+ * Where the API is. A production build calls /api on its own address, where the web server passes it on.
+ * Set VITE_API_URL while building when the API has another address.
+ */
+export const BASE_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://127.0.0.1:8000" : "/api")).replace(/\/+$/, "");
 
 /**
  * Centralized HTTP client for the RecruitO backend.
@@ -56,7 +60,9 @@ async function request<T>(
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new NetworkError(`Could not reach the backend at ${BASE_URL} for ${path}: ${reason}`);
+    throw new NetworkError(import.meta.env.DEV
+      ? `Could not reach the backend at ${BASE_URL} for ${path}: ${reason}`
+      : "The server could not be reached. Check your internet connection and try again.");
   }
 
   if (res.status === 204) {
@@ -111,7 +117,8 @@ async function request<T>(
 
 export const api = {
   get: <T>(path: string) => request<T>(path, { method: "GET" }),
-  post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body }),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
+    request<T>(path, { method: "POST", body, headers }),
   put: <T>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body }),
   patch: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "PATCH", body }),

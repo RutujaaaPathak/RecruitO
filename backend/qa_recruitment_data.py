@@ -30,6 +30,13 @@ def main():
     parser.add_argument("--skill-cluster",type=int,metavar="SECONDS",help="Run 3 skill API processes for 10–3600 seconds")
     parser.add_argument("--roadmap",action="store_true",help="Isolated career roadmap migration and API tests")
     parser.add_argument("--learning",action="store_true",help="Isolated adaptive learning migration, API and concurrency tests")
+    parser.add_argument("--resumes",action="store_true",help="Isolated resume workspace and application snapshot tests")
+    parser.add_argument("--discovery",action="store_true",help="Isolated job recommendation, search and alert tests")
+    parser.add_argument("--hiring",action="store_true",help="Isolated talent discovery, hiring workflow, interview and offer tests")
+    parser.add_argument("--hiring-bench",action="store_true",help="With --hiring: retrieval evaluation and scale measurements instead of the tests")
+    parser.add_argument("--execution",action="store_true",help="Isolated execution jobs, workers, failure injection and recovery tests")
+    parser.add_argument("--execution-bench",action="store_true",help="Load measurements with real Docker grading. BENCH_PARTS and BENCH_USERS select parts")
+    parser.add_argument("--projects",action="store_true",help="Isolated project mentor and repository evidence tests")
     args = parser.parse_args()
     args.adaptive_load = args.adaptive_load or bool(args.adaptive_cluster)
     args.adaptive = args.adaptive or args.adaptive_load
@@ -41,8 +48,8 @@ def main():
     args.similarity = args.similarity or args.similarity_browser
     args.schedule_load = args.schedule_load or args.schedule_cluster
     args.schedule = args.schedule or args.schedule_load
-    if args.learning and args.roadmap:
-        parser.error("Run --learning and --roadmap separately")
+    if args.learning+args.roadmap+args.projects+args.resumes+args.discovery+args.hiring+args.execution+args.execution_bench>1:
+        parser.error("Run --learning, --roadmap, --projects, --resumes, --discovery, --hiring and --execution separately")
     if args.schedule and (args.adaptive or args.million or args.live_http or args.skill_load or args.skill_cluster is not None):
         parser.error("Run --schedule separately")
     if args.adaptive and (args.million or args.live_http or args.skill_load or args.skill_cluster is not None):
@@ -97,6 +104,7 @@ def main():
             if args.similarity:
                 env["SIM_TEMP_PG"]="isolated"
                 if args.coding_browser:
+                    env["RECRUITO_EXECUTION"]="off"          # This journey checks the synchronous contract. --execution checks the jobs.
                     env.update(SIM_DOCKER="1", CODE_RUNNER_AUTO_BUILD="0", CODE_RUNNER_IMAGE="recruito-code-runner:latest")
                 if args.similarity_browser:
                     env.update(SIM_BROWSER="1", CORS_ORIGINS="http://127.0.0.1:5173")
@@ -119,12 +127,41 @@ def main():
             if args.learning:
                 env["LEARNING_TEST"]="isolated"
                 test_file="tests/test_adaptive_learning.py"
+            if args.projects:
+                env["PROJECTS_TEST"]="isolated"
+                test_file="tests/test_projects.py"
+            if args.resumes:
+                env["RESUMES_TEST"]="isolated"
+                test_file="tests/test_resume_workspace.py"
+            if args.discovery:
+                env["DISCOVERY_TEST"]="isolated"
+                test_file="tests/test_job_discovery.py"
+            if args.hiring:
+                env["HIRING_TEST"]="isolated"
+                test_file="tests/bench_hiring.py" if args.hiring_bench else "tests/test_hiring.py"
+            if args.execution_bench:
+                env.update(BENCH_DIR=str(root),CODE_RUNNER_AUTO_BUILD="0")
+                return subprocess.run([sys.executable,"-B","-u","tests/bench_execution.py"],
+                    env=dict(env,PYTHONPATH=str(Path(__file__).parent)),cwd=Path(__file__).parent).returncode
+            if args.execution:
+                env.update(EXECUTION_TEST="isolated",CODE_RUNNER_AUTO_BUILD="0")
+                test_file="tests/test_execution.py"
             result = subprocess.run([sys.executable,"-B","-m","pytest","-s","-q","--tb=line",
                 "-p","no:cacheprovider","--disable-warnings",*(["tests/test_code_similarity.py","tests/test_company_assessment_results.py"] if args.similarity else [test_file,"tests/test_skill_gap.py","tests/test_skill_verification.py"] if args.roadmap else ["tests/test_adaptive_algorithms.py","tests/test_learning_resources.py",test_file] if args.learning else [test_file])],
                 env=env,cwd=Path(__file__).parent,capture_output=True)
             for line in result.stdout.decode(errors="replace").splitlines():
                 if args.roadmap and ("ROADMAP" in line or " passed" in line or "failed" in line or "test_roadmap.py:" in line or line.startswith(("FAILED ","ERROR "))):
                     print(line[:180])
+                elif args.resumes and ("RESUMES" in line or " passed" in line or "failed" in line or "test_resume_workspace.py:" in line or line.startswith(("FAILED ","ERROR "))):
+                    print(line[:600])
+                elif args.discovery and ("DISCOVERY" in line or " passed" in line or "failed" in line or "test_job_discovery.py:" in line or line.startswith(("FAILED ","ERROR "))):
+                    print(line[:600])
+                elif args.hiring and ("HIRING" in line or " passed" in line or "failed" in line or "test_hiring.py:" in line or "bench_hiring.py:" in line or line.startswith(("FAILED ","ERROR ","E  "))):
+                    print(line[:900])
+                elif args.execution and ("EXEC" in line or " passed" in line or "failed" in line or "test_execution" in line or line.startswith(("FAILED ","ERROR ","E  "))):
+                    print(line[:700])
+                elif args.projects and ("PROJECTS" in line or " passed" in line or "failed" in line or "test_projects.py:" in line or line.startswith(("FAILED ","ERROR "))):
+                    print(line[:600])
                 elif args.learning and ("LEARNING" in line or " passed" in line or "failed" in line or "test_adaptive_" in line):
                     print(line[:180])
                 elif args.similarity and ("SIM " in line or " passed" in line or " failed" in line or

@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { parseApiDate, type ApiDate } from "../../lib/datetime";
+import { button as buttons, control, heading, panel as frame } from "../../components/system/styles";
 
-export const panel = "rounded-2xl border border-white/10 bg-slate-900 p-4 md:p-5";
-export const field = "min-w-0 rounded-xl border border-white/15 bg-slate-950 px-3 py-2.5 text-sm text-white focus:ring-2 focus:ring-violet-400";
-export const button = "rounded-xl px-3 py-2 text-sm font-medium bg-violet-500/20 text-violet-100 hover:bg-violet-500/40 disabled:opacity-40";
+export const panel = frame + " p-5";
+export { control as field, heading };
+export const button = buttons.secondary;
+export const primary = buttons.primary;
+/** What an action answered. */
+export type Note = { tone: "good" | "bad"; text: string };
+/** A server time in the reader's own time zone. The server sends UTC. */
+export const when = (value: ApiDate) => parseApiDate(value)?.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) ?? "Not known";
+export const failure = (e: unknown): Note => ({ tone: "bad", text: message(e) });
 export const message = (e: unknown) => e instanceof Error ? e.message : "Unable to complete the request.";
 
 export function useAdmin<T>(path: string, interval = 0) {

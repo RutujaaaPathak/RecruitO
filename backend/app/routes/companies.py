@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.deps import get_db
 from app.auth import get_current_user, RoleChecker
 from app import models, schemas
+from app.services.hiring import teams
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 
@@ -15,7 +16,7 @@ agent_scoped = RoleChecker(["user", "company", "admin"])
 
 def _get_owned_company(db: Session, user: models.User) -> models.Company:
     company = (
-        db.query(models.Company).filter(models.Company.user_id == user.id).first()
+        db.query(models.Company).filter(teams.mine(db, user)).first()
     )
     if company is None:
         raise HTTPException(
@@ -43,7 +44,7 @@ def create_company(
     """Create the company profile for the current company user."""
     existing = (
         db.query(models.Company)
-        .filter(models.Company.user_id == current_user.id)
+        .filter(teams.mine(db, current_user))
         .first()
     )
     if existing is not None:
@@ -51,6 +52,8 @@ def create_company(
             status_code=status.HTTP_409_CONFLICT,
             detail="Company profile already exists",
         )
+    if teams.membership(db, current_user):
+        raise HTTPException(409, "Your account works for another company's team.")
     company = models.Company(
         user_id=current_user.id,
         name=payload.name,

@@ -180,22 +180,19 @@ export const SECTION_TYPE_LABELS: Record<AssessmentSectionType, string> = {
 
 export function assessmentStatusBadgeClass(status: AssessmentStatus): string {
   if (status === "published") {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (status === "draft") {
-    return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400";
+    return "bg-warn-tint text-warn";
   }
-  return "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400";
+  return "bg-bad-tint text-bad";
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "Not set";
   const date = parseApiDate(iso);
   if (!date) return "Not set";
-  return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  })}`;
+  return date.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function emptyAssessmentForm(type?: AssessmentType | null): AssessmentFormState {
@@ -452,6 +449,8 @@ export interface AssessmentSectionResult {
 
 export interface AssessmentResult {
   evaluation_summary?: string | null;
+  /** pending: code is still being graded. attention: a system fault, not a wrong answer. */
+  grading?: "final" | "pending" | "attention";
   assignment_id: number;
   assessment_id: number;
   assessment_title: string;

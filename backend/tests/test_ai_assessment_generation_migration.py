@@ -131,6 +131,16 @@ def test_migration_revision_chain_is_head():
     script = ScriptDirectory.from_config(cfg)
     # One base, one head and no branches. A new migration must extend this list.
     recent = [
+        "0045_practice_interviews",
+        "0044_execution_jobs",
+        "0043_offers_joining",
+        "0042_recruitment_workflows",
+        "0041_talent_discovery",
+        "0040_hiring_teams",
+        "0039_job_deadlines",
+        "0038_job_discovery",
+        "0037_resume_intelligence",
+        "0036_project_mentor",
         "0035_resource_details",
         "0034_adaptive_learning",
         "0033_knowledge_attempts",

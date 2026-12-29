@@ -1,713 +1,313 @@
-import { useState, useRef, useEffect, useCallback } from "react";
-import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
-import {
-  SendHorizonal,
-  Sparkles,
-  Trash2,
-  Plus,
-  Loader2,
-  RefreshCw,
-  ChevronDown,
-  MessageSquare,
-} from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Check, ChevronDown, Copy, History, Plus, RotateCw, SendHorizonal, Trash2 } from "lucide-react";
+import { Notice, Placeholder } from "../../components/system";
+import { ConfirmDelete, Modal } from "../../components/system/Modal";
+import { button, control } from "../../components/system/styles";
 import { api } from "../../lib/api";
+import { apiDate } from "../../lib/datetime";
+import { cn } from "@/lib/utils";
+import ChatText from "./chat/ChatText";
+import { plain } from "./chat/plain";
 
-// ---------------------------------------------------------------------------
-// Backend response shapes (mirror backend/app/schemas.py)
-// ---------------------------------------------------------------------------
+interface Source { chunk_id: number; chunk_index: number; section: string | null; score: number | null; content: string }
+interface Application { id: number; job_title: string | null; company_name: string | null }
+interface Session { id: number; application_id: number | null; title: string | null; created_at: string; updated_at: string }
+interface StoredMessage { id: number; role: string; content: string; sources: Source[] }
+interface Reply { session_id: number; application_id: number | null; message: StoredMessage; sources: Source[]; notice: string | null; suggestions: string[] }
+interface Message { id: number; mine: boolean; content: string; sources: Source[]; notice: string | null; failed?: string }
 
-interface ChunkSource {
-  chunk_id: number;
-  chunk_index: number;
-  section: string | null;
-  score: number | null;
-  content: string;
-}
+const STORED = "recruito-chat-session";
+const GENERAL = ["What should I do today?", "How can I improve my resume?", "How do I prepare for an HR interview?", "How do I introduce myself?"];
 
-interface ApplicationData {
-  id: number;
-  job_id: number;
-  status: string;
-  match_score: number | null;
-  created_at: string;
-  job_title: string | null;
-  company_name: string | null;
-}
+const text = (e: unknown, other: string) => e instanceof Error && e.message ? e.message : other;
+const shorten = (s: string) => s.length > 60 ? s.slice(0, 57) + "..." : s;
 
-interface ChatSession {
-  id: number;
-  application_id: number | null;
-  title: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface ChatSendIn {
-  message: string;
-  application_id: number | null;
-  session_id: number | null;
-}
-
-interface ChatMessageOut {
-  id: number;
-  role: string;
-  content: string;
-  sources: ChunkSource[];
-  model_used: string | null;
-  generated_by: string | null;
-  created_at: string;
-}
-
-interface ChatReply {
-  session_id: number;
-  application_id: number | null;
-  message: ChatMessageOut;
-  sources: ChunkSource[];
-  generated_by: "llm" | "fallback";
-  notice: string | null;
-  model_used: string;
-}
-
-interface DisplayMessage {
-  id: number;
-  role: "user" | "assistant";
-  content: string;
-  sources: ChunkSource[];
-  notice: string | null;
-  created_at: string;
-  kind: "normal" | "error";
-}
-
-const ACTIVE_STATUSES = ["applied", "shortlisted", "interviewed", "accepted"];
-
-const SESSION_STORAGE_KEY = "recruito-chat-session";
-
-const SUGGESTIONS = [
-  "How to improve my resume?",
-  "Top skills for frontend developer?",
-  "What should I prepare for this application?",
-  "What should I practice based on my recent assessments?",
-];
-
-function makeGreeting(): DisplayMessage {
-  return {
-    id: -1,
-    role: "assistant",
-    content:
-      "Hi 👋 I'm RecruitO AI. Ask me about your resume, applications, skill gaps or interview prep — grounded in your RecruitO data.",
-    sources: [],
-    notice: null,
-    created_at: new Date().toISOString(),
-    kind: "normal",
-  };
-}
-
-function mostRecentApplication(apps: ApplicationData[]): ApplicationData | null {
-  if (apps.length === 0) return null;
-  const active = apps.filter((a) => ACTIVE_STATUSES.includes(a.status));
-  const pool = active.length > 0 ? active : apps;
-  return pool.reduce((best, a) => (a.created_at > best.created_at ? a : best), pool[0]);
-}
-
-function sessionTitleFromMessage(message: string): string {
-  const cleaned = message.trim();
-  if (!cleaned) return "Chat";
-  return cleaned.length > 60 ? `${cleaned.slice(0, 57)}...` : cleaned;
-}
-
-function timeAgo(iso: string): string {
-  const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
-  const minutes = Math.floor(diffMs / 60000);
+function ago(iso: string): string {
+  const at = apiDate(iso), minutes = Math.floor(Math.max(0, Date.now() - at.getTime()) / 60000);
   if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString();
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ago`;
+  if (minutes < 10080) return `${Math.floor(minutes / 1440)} d ago`;
+  return at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-function readStoredSession(): number | null {
-  try {
-    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-    return raw ? Number(raw) : null;
-  } catch {
-    return null;
-  }
+function remembered(): number | null {
+  try { return Number(localStorage.getItem(STORED)) || null; } catch { return null; }
+}
+
+function CopyButton({ content }: { content: string }) {
+  const [state, setState] = useState<"" | "done" | "failed">("");
+  useEffect(() => {
+    if (!state) return;
+    const timer = setTimeout(() => setState(""), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const copy = () => navigator.clipboard.writeText(plain(content)).then(() => setState("done"), () => setState("failed"));
+  return <button type="button" onClick={copy} className="rc-focus inline-flex min-h-8 items-center gap-1.5 rounded-md px-1.5 text-xs text-faint transition-colors hover:text-ink">
+    {state === "done" ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+    <span aria-live="polite">{state === "done" ? "Copied" : state === "failed" ? "Could not copy" : "Copy answer"}</span>
+  </button>;
+}
+
+function Sources({ sources }: { sources: Source[] }) {
+  return <details className="group text-sm">
+    <summary className="rc-focus inline-flex min-h-8 cursor-pointer list-none items-center gap-1 rounded-md px-1.5 text-xs text-faint transition-colors hover:text-ink">
+      Used from your resume and job: {sources.length}<ChevronDown size={14} aria-hidden className="transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+    </summary>
+    <ol className="mt-2 space-y-3 border-l-2 border-line pl-4">{sources.map((s, i) => <li key={i}>
+      <p className="text-xs font-medium">[{i + 1}] {s.section ?? "Resume"}</p>
+      <p className="mt-0.5 whitespace-pre-wrap text-soft [overflow-wrap:anywhere]">{s.content}</p>
+    </li>)}</ol>
+  </details>;
+}
+
+function Chips({ options, label, disabled, onPick }: { options: string[]; label: string; disabled: boolean; onPick: (question: string) => void }) {
+  return <ul aria-label={label} className="flex flex-wrap gap-2">{options.map(o => <li key={o} className="max-w-full">
+    <button type="button" disabled={disabled} onClick={() => onPick(o)} className="rc-focus min-h-10 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-left text-sm text-ink transition-colors hover:bg-sunken disabled:opacity-50 sm:min-h-9 sm:py-1.5">{o}</button>
+  </li>)}</ul>;
 }
 
 export default function AIChatbot() {
-  const [messages, setMessages] = useState<DisplayMessage[]>(() => [makeGreeting()]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [initLoading, setInitLoading] = useState(true);
-  const [initError, setInitError] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
+  const [starting, setStarting] = useState(true);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState("");
+  const [applications, setApplications] = useState<Application[]>([]);
+  const [about, setAbout] = useState<number | null>(null);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [current, setCurrent] = useState<number | null>(null);
+  const [starters, setStarters] = useState<string[]>([]);
+  const [next, setNext] = useState<string[]>([]);
+  const [listOpen, setListOpen] = useState(false);
+  const [removing, setRemoving] = useState<Session | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  const [applications, setApplications] = useState<ApplicationData[]>([]);
-  const [selectedAppId, setSelectedAppId] = useState<number | null>(null);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [expandedSources, setExpandedSources] = useState<Record<number, boolean>>({});
+  const scroller = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const newest = useRef<HTMLLIElement>(null);
+  const localId = useRef(0);
+  const busy = sending || starting || opening;
+  const lastQuestion = messages.map(m => m.mine).lastIndexOf(true);
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const localIdRef = useRef(-1);
-
-  const nextLocalId = useCallback((): number => {
-    localIdRef.current -= 1;
-    return localIdRef.current;
-  }, []);
-
-  const selectedApplication = applications.find((a) => a.id === selectedAppId) ?? null;
-  const hasConversation = messages.some((m) => m.role === "user");
-  const busy = sending || initLoading || historyLoading;
-  const showSuggestions = !hasConversation && !busy;
-
-  // ---------------------------------------------------------------------------
-  // Session loading / deletion
-  // ---------------------------------------------------------------------------
-
-  const loadSessionMessages = useCallback(async (sessionId: number): Promise<void> => {
-    setHistoryLoading(true);
+  const open = useCallback(async (session: Session) => {
+    setOpening(true);
+    setError("");
+    setNext([]);
+    setCurrent(session.id);
+    setAbout(session.application_id);
     setMessages([]);
     try {
-      const list = await api.get<ChatMessageOut[]>(`/chat/sessions/${sessionId}/messages`);
-      setMessages(
-        list.length > 0
-          ? list
-              .filter((m) => m.role === "user" || m.role === "assistant")
-              .map((m) => ({
-                id: m.id,
-                role: m.role === "user" ? "user" : "assistant",
-                content: m.content,
-                sources: m.sources ?? [],
-                notice: null,
-                created_at: m.created_at,
-                kind: "normal" as const,
-              }))
-          : [makeGreeting()]
-      );
-      setExpandedSources({});
+      const list = await api.get<StoredMessage[]>(`/chat/sessions/${session.id}/messages`);
+      setMessages(list.map(m => ({ id: m.id, mine: m.role === "user", content: m.content, sources: m.sources ?? [], notice: null })));
     } catch (e) {
-      const message = e instanceof Error ? e.message : "Failed to load conversation";
-      setMessages([
-        {
-          id: nextLocalId(),
-          role: "assistant",
-          content: `Couldn't load this conversation: ${message}`,
-          sources: [],
-          notice: null,
-          created_at: new Date().toISOString(),
-          kind: "error",
-        },
-      ]);
+      setCurrent(null);
+      setError(`This conversation could not be opened. ${text(e, "")}`);
     } finally {
-      setHistoryLoading(false);
+      setOpening(false);
     }
-  }, [nextLocalId]);
+  }, []);
 
-  // ---------------------------------------------------------------------------
-  // Initial load: applications + sessions
-  // ---------------------------------------------------------------------------
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const init = async (): Promise<void> => {
-      setInitLoading(true);
-      setInitError(null);
-      try {
-        const [apps, sess] = await Promise.all([
-          api.get<ApplicationData[]>("/applications"),
-          api.get<ChatSession[]>("/chat/sessions"),
-        ]);
-        if (cancelled) return;
-
-        setApplications(apps);
-        setSessions(sess);
-
-        const defaultApp = mostRecentApplication(apps);
-        setSelectedAppId(defaultApp ? defaultApp.id : null);
-
-        const storedId = readStoredSession();
-        const stored = storedId != null ? sess.find((s) => s.id === storedId) : undefined;
-        const target = stored ?? sess[0] ?? null;
-
-        if (target) {
-          setActiveSessionId(target.id);
-          setSelectedAppId(target.application_id);
-          await loadSessionMessages(target.id);
-        }
-      } catch (e) {
-        if (!cancelled) {
-          setInitError(e instanceof Error ? e.message : "Failed to load your data");
-        }
-      } finally {
-        if (!cancelled) setInitLoading(false);
-      }
-    };
-
-    void init();
-    return () => {
-      cancelled = true;
-    };
-  }, [loadSessionMessages]);
-
-  // Persist the active session so a page refresh restores the conversation.
-  useEffect(() => {
-    if (initLoading) return;
+  const load = useCallback(async () => {
+    setStarting(true);
+    setError("");
     try {
-      if (activeSessionId != null) {
-        localStorage.setItem(SESSION_STORAGE_KEY, String(activeSessionId));
-      } else {
-        localStorage.removeItem(SESSION_STORAGE_KEY);
-      }
-    } catch {
-      // localStorage unavailable — refresh persistence is best-effort.
+      const [sent, past] = await Promise.all([api.get<Application[]>("/applications"), api.get<Session[]>("/chat/sessions")]);
+      setApplications(sent);
+      setSessions(past);
+      const last = past.find(s => s.id === remembered());
+      if (last) await open(last);
+    } catch (e) {
+      setError(`Your conversations could not be loaded. ${text(e, "")}`);
+    } finally {
+      setStarting(false);
     }
-  }, [activeSessionId, initLoading]);
+  }, [open]);
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending, historyLoading]);
+    let left = false;
+    api.get<string[]>("/chat/suggestions" + (about === null ? "" : `?application_id=${about}`))
+      .then(list => { if (!left) setStarters(list); }, () => { if (!left) setStarters(GENERAL); });
+    return () => { left = true; };
+  }, [about]);
 
-  // ---------------------------------------------------------------------------
-  // Sending
-  // ---------------------------------------------------------------------------
-
-  const handleSend = useCallback(
-    async (suggestionText?: string): Promise<void> => {
-      const messageText = (suggestionText ?? input).trim();
-      if (!messageText || busy) return;
-
-      const userMessage: DisplayMessage = {
-        id: nextLocalId(),
-        role: "user",
-        content: messageText,
-        sources: [],
-        notice: null,
-        created_at: new Date().toISOString(),
-        kind: "normal",
-      };
-      setMessages((prev) => [...prev.filter(m => m.kind !== "error"), userMessage]);
-      setInput("");
-      setSending(true);
-
-      const payload: ChatSendIn = {
-        message: messageText,
-        application_id: selectedAppId,
-        session_id: activeSessionId,
-      };
-
-      try {
-        const reply = await api.post<ChatReply>("/chat", payload);
-
-        setActiveSessionId(reply.session_id);
-        setSelectedAppId(reply.application_id);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: reply.message.id,
-            role: "assistant",
-            content: reply.message.content,
-            sources: reply.sources ?? [],
-            notice: reply.notice,
-            created_at: reply.message.created_at,
-            kind: "normal",
-          },
-        ]);
-
-        setSessions((prev) => {
-          const existing = prev.find((s) => s.id === reply.session_id);
-          const nowIso = new Date().toISOString();
-          const entry: ChatSession = {
-            id: reply.session_id,
-            application_id: reply.application_id ?? existing?.application_id ?? null,
-            title: existing?.title ?? sessionTitleFromMessage(messageText),
-            created_at: existing?.created_at ?? nowIso,
-            updated_at: nowIso,
-          };
-          return [entry, ...prev.filter((s) => s.id !== reply.session_id)].sort((a, b) =>
-            b.updated_at.localeCompare(a.updated_at)
-          );
-        });
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "Something went wrong. Please try again.";
-        setInput(messageText);
-        setMessages((prev) => [
-          ...prev.filter(m => m.id !== userMessage.id && m.kind !== "error"),
-          {
-            id: nextLocalId(),
-            role: "assistant",
-            content: `Sorry, I couldn't reply: ${message}`,
-            sources: [],
-            notice: null,
-            created_at: new Date().toISOString(),
-            kind: "error",
-          },
-        ]);
-      } finally {
-        setSending(false);
-      }
-    },
-    [input, busy, selectedAppId, activeSessionId, nextLocalId]
-  );
-
-  const handleInputChange = (e: ChangeEvent<HTMLTextAreaElement>): void => {
-    setInput(e.target.value);
-    const el = inputRef.current;
-    if (el) {
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-    }
-  };
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend();
-    }
-  };
-
-  // ---------------------------------------------------------------------------
-  // Session actions
-  // ---------------------------------------------------------------------------
-
-  const openSession = useCallback(
-    async (session: ChatSession): Promise<void> => {
-      if (busy || session.id === activeSessionId) return;
-      setActiveSessionId(session.id);
-      setSelectedAppId(session.application_id);
-      await loadSessionMessages(session.id);
-    },
-    [activeSessionId, busy, loadSessionMessages]
-  );
-
-  const startNewChat = (): void => {
-    setActiveSessionId(null);
-    setMessages([makeGreeting()]);
-    setExpandedSources({});
-  };
-
-  const deleteChatSession = async (
-    e: MouseEvent<HTMLButtonElement>,
-    session: ChatSession
-  ): Promise<void> => {
-    e.stopPropagation();
+  useEffect(() => {
+    if (starting) return;
     try {
-      await api.del<void>(`/chat/sessions/${session.id}`);
-    } catch {
-      setInitError("Could not delete this conversation. Refresh and try again.");
-      return;
+      if (current === null) localStorage.removeItem(STORED); else localStorage.setItem(STORED, String(current));
+    } catch { /* Without storage the last conversation is just not opened again. */ }
+  }, [current, starting]);
+
+  // The newest question stays at the top, so a long answer is read from its beginning.
+  useEffect(() => {
+    const box = scroller.current, item = newest.current;
+    if (!box || !item) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    box.scrollTo({ top: box.scrollTop + item.getBoundingClientRect().top - box.getBoundingClientRect().top - 16, behavior: calm ? "auto" : "smooth" });
+  }, [messages, sending]);
+
+  useEffect(() => {
+    if (!sending) return;
+    const timer = setTimeout(() => setSlow(true), 6000);
+    return () => { clearTimeout(timer); setSlow(false); };
+  }, [sending]);
+
+  useEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input]);
+
+  const ask = async (question: string) => {
+    const content = question.trim();
+    if (!content || busy) return;
+    const id = --localId.current;
+    setMessages(prev => [...prev.filter(m => !m.failed), { id, mine: true, content, sources: [], notice: null }]);
+    setNext([]);
+    setSending(true);
+    try {
+      const reply = await api.post<Reply>("/chat", { message: content, application_id: about, session_id: current });
+      setCurrent(reply.session_id);
+      setAbout(reply.application_id);
+      setMessages(prev => [...prev, { id: reply.message.id, mine: false, content: reply.message.content, sources: reply.sources ?? [], notice: reply.notice }]);
+      setNext(reply.suggestions ?? []);
+      setSessions(prev => {
+        const now = new Date().toISOString(), known = prev.find(s => s.id === reply.session_id);
+        return [{ id: reply.session_id, application_id: reply.application_id, title: known?.title ?? shorten(content), created_at: known?.created_at ?? now, updated_at: now }, ...prev.filter(s => s !== known)];
+      });
+    } catch (e) {
+      setMessages(prev => prev.map(m => m.id === id ? { ...m, failed: text(e, "Please try again.") } : m));
+    } finally {
+      setSending(false);
     }
-    setSessions((prev) => prev.filter((s) => s.id !== session.id));
-    if (activeSessionId === session.id) {
-      setActiveSessionId(null);
-      setMessages([makeGreeting()]);
-      setExpandedSources({});
+  };
+
+  const send = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (busy || !input.trim()) return;
+    void ask(input);
+    setInput("");
+    field.current?.focus();
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+  };
+  const pick = (question: string) => { void ask(question); field.current?.focus({ preventScroll: true }); };
+
+  const fresh = (application: number | null = null) => {
+    setCurrent(null);
+    setAbout(application);
+    setMessages([]);
+    setNext([]);
+    setError("");
+    setListOpen(false);
+  };
+
+  const remove = async () => {
+    if (!removing) return;
+    setDeleting(true);
+    try {
+      await api.del<void>(`/chat/sessions/${removing.id}`);
+      setSessions(prev => prev.filter(s => s.id !== removing.id));
+      if (current === removing.id) fresh();
+    } catch (e) {
+      setError(`The conversation could not be deleted. ${text(e, "")}`);
+    } finally {
+      setDeleting(false);
+      setRemoving(null);
     }
   };
 
-  const toggleSources = (messageId: number): void => {
-    setExpandedSources((prev) => ({ ...prev, [messageId]: !prev[messageId] }));
-  };
+  const past = sessions.length ? <ul className="space-y-1">{sessions.map(s => {
+    const job = applications.find(a => a.id === s.application_id)?.job_title, title = s.title ?? "Conversation";
+    return <li key={s.id} className={cn("flex items-center rounded-lg transition-colors", s.id === current ? "bg-brand-tint" : "hover:bg-sunken")}>
+      <button type="button" disabled={busy} aria-current={s.id === current ? "true" : undefined} onClick={() => { setListOpen(false); if (s.id !== current) void open(s); }} className="rc-focus min-w-0 flex-1 rounded-lg px-3 py-2 text-left">
+        <span className="line-clamp-2 text-sm text-ink [overflow-wrap:anywhere]">{title}</span>
+        <span className="mt-0.5 block truncate text-xs text-faint">{ago(s.updated_at)}{job && ` · ${job}`}</span>
+      </button>
+      <button type="button" disabled={busy} aria-label={`Delete conversation: ${title}`} onClick={() => { setListOpen(false); setRemoving(s); }} className={cn(button.icon, "mr-1 hover:text-bad")}><Trash2 size={15} aria-hidden /></button>
+    </li>;
+  })}</ul> : <p className="px-3 text-sm text-faint">{starting ? "Loading…" : "No conversations yet."}</p>;
 
-  const handleApplicationSelect = (e: ChangeEvent<HTMLSelectElement>): void => {
-    const value = e.target.value;
-    startNewChat();
-    setSelectedAppId(value === "" ? null : Number(value));
-  };
+  return <div className="flex h-[calc(100dvh-5.5rem)] min-h-[30rem] w-full overflow-hidden rounded-xl border border-line bg-surface text-ink shadow-panel sm:h-[calc(100dvh-6.5rem)] lg:h-[calc(100dvh-8.5rem)]">
+    <aside aria-label="Past conversations" className="hidden w-64 shrink-0 flex-col border-r border-line xl:flex">
+      <h2 className="px-5 pb-2 pt-5 text-[15px] font-semibold tracking-normal">Conversations</h2>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">{past}</div>
+    </aside>
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
+    <div className="flex min-w-0 flex-1 flex-col">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 sm:px-6">
+        <h1 className="mr-auto text-lg font-semibold tracking-[-0.01em]">AI Assistant</h1>
+        <button type="button" onClick={() => setListOpen(true)} aria-label="History" className={cn(button.secondary, "xl:hidden")}><History size={16} aria-hidden /><span className="max-sm:hidden">History</span></button>
+        <button type="button" disabled={sending || opening || (!messages.length && current === null)} onClick={() => { fresh(); field.current?.focus(); }} aria-label="New chat" className={button.secondary}><Plus size={16} aria-hidden /><span className="max-sm:hidden">New chat</span></button>
+        {applications.length > 0 && <div className="flex w-full items-center gap-2 sm:w-auto">
+          <label htmlFor="chat-application" className="shrink-0 text-sm text-soft">About</label>
+          <select id="chat-application" value={about ?? ""} disabled={busy} onChange={e => fresh(e.target.value ? Number(e.target.value) : null)} className={cn(control, "w-full truncate sm:w-64")}>
+            <option value="">Everything</option>
+            {applications.map(a => <option key={a.id} value={a.id}>{a.job_title ?? `Application ${a.id}`}{a.company_name && `, ${a.company_name}`}</option>)}
+          </select>
+        </div>}
+      </header>
 
-  const sendDisabled = busy || input.trim().length === 0;
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="mx-auto max-w-3xl space-y-6">
+          {error && <Notice tone="bad" onDismiss={() => setError("")}>{error} <button type="button" onClick={() => void load()} className="rc-focus rounded font-medium underline underline-offset-4">Try again</button></Notice>}
 
-  return (
-    <div className="flex h-[88vh] w-full rounded-3xl overflow-hidden shadow-2xl bg-gradient-to-br from-[#0f172a] via-[#111827] to-[#0b1120] border border-white/10">
+          {starting || opening ? <div role="status"><span className="sr-only">Loading conversation</span><div className="space-y-4"><Placeholder className="ml-auto h-10 w-1/2" /><Placeholder className="h-28 w-5/6" /></div></div>
+            : !messages.length && <div className="space-y-5 pt-2 sm:pt-8">
+              <div>
+                <h2 className="font-display text-[26px] font-semibold leading-tight tracking-[-0.02em]">What do you want to know?</h2>
+                <p className="mt-2 max-w-[58ch] text-[15px] text-soft">Ask about your interviews, offers, applications and resume, or get ready for an interview. You can also write in Hinglish.</p>
+              </div>
+              <Chips options={starters} label="Suggested questions" disabled={busy} onPick={pick} />
+            </div>}
 
-      {/* LEFT CHAT HISTORY */}
-      <div className="w-64 border-r border-white/10 p-6 hidden lg:flex flex-col">
-        <div className="flex items-center justify-between mb-6">
-          <h2 className="text-white font-semibold flex items-center gap-2">
-            <Sparkles size={16} />
-            AI Sessions
-          </h2>
-          <button
-            onClick={startNewChat}
-            disabled={busy}
-            title="New chat"
-            className="text-white/60 hover:text-white hover:bg-white/10 h-8 w-8 flex items-center justify-center rounded-lg transition"
-          >
-            <Plus size={16} />
-          </button>
-        </div>
-
-        <div className="space-y-3 text-sm flex-1 overflow-y-auto pr-1">
-          {sessions.length === 0 && !initLoading && (
-            <p className="text-white/40 text-xs">
-              No past sessions yet. Start a conversation to see it here.
-            </p>
-          )}
-
-          {sessions.map((session) => {
-            const app = applications.find((a) => a.id === session.application_id) ?? null;
-            const isActive = session.id === activeSessionId;
-            return (
-              <div
-                key={session.id}
-                onClick={() => void openSession(session)}
-                className={`group p-3 rounded-xl cursor-pointer transition ${
-                  isActive
-                    ? "bg-gradient-to-r from-violet-600/40 to-blue-600/40 border border-white/10"
-                    : "bg-white/5 hover:bg-white/10 border border-transparent"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-white/80 line-clamp-2">
-                      {session.title ?? "Chat"}
-                    </p>
-                    <p className="text-white/40 text-[11px] mt-1">
-                      {timeAgo(session.updated_at)}
-                      {app?.job_title ? ` • ${app.job_title}` : ""}
-                    </p>
-                  </div>
-                  <button
-                    onClick={(e) => void deleteChatSession(e, session)}
-                    title="Delete session"
-                    disabled={busy}
-                    className="text-white/40 hover:text-red-400 opacity-0 group-hover:opacity-100 transition shrink-0"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+          <ol role="log" aria-live="polite" aria-label="Conversation" className="space-y-6">{messages.map((m, i) => m.mine
+            ? <li key={m.id} ref={i === lastQuestion ? newest : undefined} className="flex flex-col items-end gap-1.5">
+                <p className="max-w-[85%] whitespace-pre-wrap rounded-xl rounded-br-md bg-brand px-4 py-2.5 text-[15px] leading-relaxed text-on-brand [overflow-wrap:anywhere]"><span className="sr-only">You: </span>{m.content}</p>
+                {m.failed && <div role="alert" className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-sm text-bad">
+                  <span>Not answered. {m.failed}</span>
+                  <button type="button" disabled={busy} onClick={() => void ask(m.content)} className={button.small}><RotateCw size={14} aria-hidden />Try again</button>
+                </div>}
+              </li>
+            : <li key={m.id} className="space-y-2">
+                <span className="sr-only">Assistant: </span>
+                <ChatText content={m.content} />
+                {m.notice && <p className="text-sm text-warn">{m.notice}</p>}
+                <div className="-ml-1.5 flex flex-wrap items-start gap-x-3">
+                  <CopyButton content={m.content} />
+                  {m.sources.length > 0 && <Sources sources={m.sources} />}
                 </div>
-              </div>
-            );
-          })}
+              </li>)}</ol>
+
+          {sending && <p role="status" className="flex items-center gap-2.5 text-sm text-soft">
+            <span aria-hidden className="flex gap-1">{[0, 150, 300].map(d => <span key={d} className="size-1.5 rounded-full bg-brand motion-safe:animate-pulse" style={{ animationDelay: `${d}ms` }} />)}</span>
+            {slow ? "Still working on it. This can take a few more seconds." : "Writing an answer…"}
+          </p>}
+          {!busy && next.length > 0 && <Chips options={next} label="Questions you can ask next" disabled={busy} onPick={pick} />}
         </div>
       </div>
 
-      {/* MAIN CHAT AREA */}
-      <div className="flex flex-col flex-1 p-3 sm:p-6 lg:p-10 relative min-w-0">
-
-        {/* HEADER */}
-        <div className="mb-6">
-          <h1 className="text-3xl font-bold text-white">
-            RecruitO AI Assistant
-          </h1>
-          <p className="text-white/50 mt-1">
-            Gemini provides general coaching. Your account details and chat history stay in RecruitO.
-          </p>
-        </div>
-
-        {/* APPLICATION CONTEXT */}
-        <div className="mb-6 flex flex-wrap items-center gap-3">
-          <label htmlFor="chat-application" className="text-white/50 text-sm">
-            Chatting about:
-          </label>
-          {initLoading ? (
-            <span className="text-white/40 text-sm flex items-center gap-2">
-              <Loader2 size={14} className="animate-spin" /> Loading...
-            </span>
-          ) : applications.length > 0 ? (
-            <select
-              id="chat-application"
-              value={selectedAppId != null ? String(selectedAppId) : ""}
-              onChange={handleApplicationSelect}
-              disabled={busy}
-              className="flex-1 min-w-0 w-full sm:min-w-[220px] max-w-md px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-sm outline-none focus:border-white/30 disabled:opacity-60"
-            >
-              <option value="" className="bg-[#111827]">General career advice</option>
-              {applications.map((app) => (
-                <option key={app.id} value={app.id} className="bg-[#111827]">
-                  {app.job_title ?? `Application #${app.id}`}
-                  {app.company_name ? ` — ${app.company_name}` : ""}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <p className="text-white/40 text-sm">
-              No applications yet — I'll use your profile and offer general career guidance.
-            </p>
-          )}
-
-          {selectedApplication && (
-            <span className="text-[11px] px-2.5 py-1 rounded-full bg-white/10 text-white/60 border border-white/10">
-              {selectedApplication.status} • ATS{" "}
-              {selectedApplication.match_score != null
-                ? `${selectedApplication.match_score}%`
-                : "N/A"}
-            </span>
-          )}
-        </div>
-
-        {initError && (
-          <div className="mb-6 p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-300 text-sm flex items-center justify-between gap-4">
-            <span>Couldn't load your chat data: {initError}</span>
-            <button
-              onClick={() => window.location.reload()}
-              className="flex items-center gap-1.5 text-white/80 hover:text-white bg-white/10 hover:bg-white/15 px-3 py-1.5 rounded-lg transition shrink-0"
-            >
-              <RefreshCw size={14} /> Retry
-            </button>
+      <form onSubmit={send} className="border-t border-line px-4 py-3 sm:px-6">
+        <div className="mx-auto max-w-3xl">
+          <label htmlFor="chat-question" className="sr-only">Your question</label>
+          <div className="flex items-end gap-2">
+            <textarea id="chat-question" ref={field} value={input} rows={1} maxLength={4000} placeholder="Ask a question" onChange={e => setInput(e.target.value)} onKeyDown={onKey} aria-describedby="chat-hint"
+              className={cn(control, "min-h-11 flex-1 resize-none py-2.5 text-base leading-normal sm:text-[15px]")} />
+            <button type="submit" disabled={busy || !input.trim()} aria-label="Send question" className={cn(button.primary, "size-11 shrink-0 px-0 sm:min-h-11 sm:px-0")}><SendHorizonal size={18} aria-hidden /></button>
           </div>
-        )}
-
-        {/* SUGGESTIONS */}
-        {showSuggestions && !initError && (
-          <div className="grid grid-cols-2 gap-4 mb-6">
-            {SUGGESTIONS.map((s) => (
-              <button
-                key={s}
-                onClick={() => void handleSend(s)}
-                disabled={busy}
-                className="p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-sm transition disabled:opacity-60"
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* CHAT MESSAGES */}
-        <div className="flex-1 overflow-y-auto space-y-6 pr-4">
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex ${
-                msg.role === "user" ? "justify-end" : "justify-start"
-              }`}
-            >
-              <div
-                className={`px-6 py-4 rounded-3xl max-w-xl text-sm leading-relaxed shadow-lg ${
-                  msg.kind === "error"
-                    ? "bg-red-500/10 backdrop-blur-xl text-red-300 border border-red-500/20"
-                    : msg.role === "user"
-                    ? "bg-gradient-to-r from-violet-600 to-blue-600 text-white"
-                    : "bg-white/10 backdrop-blur-xl text-white border border-white/10"
-                }`}
-              >
-                <p className="whitespace-pre-wrap">{msg.content}</p>
-
-                {msg.notice && (
-                  <p className="mt-3 text-yellow-300/90 text-xs">{msg.notice}</p>
-                )}
-
-                {msg.role === "assistant" && msg.sources.length > 0 && (
-                  <div className="mt-3 border-t border-white/10 pt-2">
-                    <button
-                      onClick={() => toggleSources(msg.id)}
-                      className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-white/40 hover:text-white/70 transition"
-                    >
-                      <span>Resume context · {msg.sources.length}</span>
-                      <ChevronDown
-                        size={12}
-                        className={`transition-transform ${
-                          expandedSources[msg.id] ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-
-                    {expandedSources[msg.id] && (
-                      <div className="space-y-2 mt-2">
-                        {msg.sources.map((src) => (
-                          <div
-                            key={src.chunk_id}
-                            className="p-2.5 rounded-xl bg-white/5 border border-white/10"
-                          >
-                            <div className="flex items-center gap-2 mb-1">
-                              <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300">
-                                {src.section ?? "Resume"}
-                              </span>
-                              {src.score != null && (
-                                <span className="text-[10px] text-white/40">
-                                  relevance {src.score}%
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-white/60 text-xs whitespace-pre-wrap">
-                              {src.content}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-
-          {historyLoading && (
-            <div className="flex justify-start">
-              <div className="px-5 py-3 rounded-3xl bg-white/10 backdrop-blur-xl text-white/50 text-sm border border-white/10 flex items-center gap-2">
-                <Loader2 size={14} className="animate-spin" />
-                Loading conversation...
-              </div>
-            </div>
-          )}
-
-          {sending && (
-            <div className="flex justify-start">
-              <div className="px-6 py-4 rounded-3xl bg-white/10 backdrop-blur-xl text-white border border-white/10 shadow-lg flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-white/40 animate-bounce" />
-                <span
-                  className="h-2 w-2 rounded-full bg-white/40 animate-bounce"
-                  style={{ animationDelay: "0.15s" }}
-                />
-                <span
-                  className="h-2 w-2 rounded-full bg-white/40 animate-bounce"
-                  style={{ animationDelay: "0.3s" }}
-                />
-              </div>
-            </div>
-          )}
-
-          <div ref={bottomRef} />
+          <p id="chat-hint" className="mt-1.5 text-xs text-faint">Your account details and messages stay in RecruitO. Check important advice yourself.</p>
         </div>
-
-        {/* INPUT */}
-        <div className="mt-8">
-          <div className="flex items-end bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl px-6 py-4 shadow-xl">
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={handleInputChange}
-              onKeyDown={handleKeyDown}
-              rows={1}
-              placeholder="Ask about skills, jobs, interview tips... (Enter to send, Shift+Enter for a new line)"
-              maxLength={4000}
-              disabled={busy}
-              className="flex-1 bg-transparent outline-none text-white placeholder-white/40 text-sm resize-none max-h-[120px] disabled:opacity-60"
-            />
-
-            <button
-              onClick={() => void handleSend()}
-              disabled={sendDisabled}
-              title="Send message"
-              className="ml-4 h-11 w-11 flex items-center justify-center rounded-2xl bg-gradient-to-r from-violet-600 to-blue-600 text-white hover:scale-110 transition-all duration-200 shadow-lg disabled:opacity-50 disabled:hover:scale-100"
-            >
-              {sending ? (
-                <Loader2 size={18} className="animate-spin" />
-              ) : (
-                <SendHorizonal size={18} />
-              )}
-            </button>
-          </div>
-
-          {applications.length === 0 && !initLoading && (
-            <p className="mt-3 text-white/40 text-xs flex items-center gap-1.5">
-              <MessageSquare size={12} />
-              Without a selected job, I can still help with resume and interview
-              questions.
-            </p>
-          )}
-        </div>
-      </div>
+      </form>
     </div>
-  );
+
+    {listOpen && <Modal title="Conversations" size="sm" onClose={() => setListOpen(false)}><div className="-mx-2">{past}</div></Modal>}
+    {removing && <ConfirmDelete title="Delete this conversation?" confirm="Delete" working="Deleting…" busy={deleting} onClose={() => setRemoving(null)} onConfirm={() => void remove()}>
+      <p>“{removing.title ?? "Conversation"}” and all its messages will be deleted. This cannot be undone.</p>
+    </ConfirmDelete>}
+  </div>;
 }

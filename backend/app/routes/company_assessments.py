@@ -15,6 +15,7 @@ from app.deps import (
 )
 from app.auth import RoleChecker
 from app import models, schemas
+from app.services.hiring import teams
 from app.services.assessment_snapshot import (
     IncompleteAssessmentError,
     build_paper_snapshot,
@@ -74,7 +75,7 @@ def _owned_assessment(
     if user.role != models.RoleEnum.admin:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == user.id)
+            .filter(teams.mine(db, user))
             .first()
         )
         if company is None or assessment.company_id != company.id:
@@ -575,7 +576,7 @@ def list_assessments(
     if current_user.role != models.RoleEnum.admin:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == current_user.id)
+            .filter(teams.mine(db, current_user))
             .first()
         )
         if company is None:

@@ -22,11 +22,11 @@ export default function McqQuestionCard({
   onSelect,
 }: McqQuestionCardProps): JSX.Element {
   return (
-    <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+    <div className="p-6 rounded-xl bg-surface border border-line">
       {(categoryLabel || badges.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 mb-4">
           {categoryLabel && (
-            <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
+            <span className="text-xs px-2.5 py-1 rounded-full bg-brand-tint text-brand-ink">
               {categoryLabel}
             </span>
           )}
@@ -35,7 +35,7 @@ export default function McqQuestionCard({
               badge && (
                 <span
                   key={`${badge}-${index}`}
-                  className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-yellow-500/15 text-yellow-300"
+                  className="text-xs px-2.5 py-1 rounded-full bg-warn-tint text-warn"
                 >
                   {badge}
                 </span>
@@ -44,8 +44,8 @@ export default function McqQuestionCard({
         </div>
       )}
 
-      <h2 className="text-xl leading-relaxed font-medium flex gap-3">
-        <HelpCircle size={22} className="text-violet-400 shrink-0 mt-1" />
+      <h2 className="text-lg leading-relaxed font-medium flex gap-3">
+        <HelpCircle size={22} className="text-brand-ink shrink-0 mt-1" />
         <span>{questionText}</span>
       </h2>
 
@@ -58,26 +58,26 @@ export default function McqQuestionCard({
               type="button"
               onClick={() => onSelect(optionIndex)}
               disabled={disabled}
-              className={`w-full text-left p-4 rounded-xl border transition flex items-start gap-3 ${
+              className={`w-full text-left p-4 rounded-lg border transition flex items-start gap-3 ${
                 isSelected
-                  ? "bg-violet-500/15 border-violet-500/40"
-                  : "bg-white/5 border-white/10 hover:bg-white/10"
+                  ? "bg-brand-tint border-brand/30"
+                  : "bg-surface border-line hover:bg-sunken"
               }`}
             >
               <span
                 className={`shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold border ${
                   isSelected
-                    ? "bg-violet-500 text-white border-violet-400"
-                    : "border-white/20 text-white/50"
+                    ? "bg-brand text-on-brand border-brand"
+                    : "border-line-strong text-faint"
                 }`}
               >
                 {OPTION_LETTERS[optionIndex]}
               </span>
-              <span className="text-white/85 leading-relaxed">{option}</span>
+              <span className="text-ink leading-relaxed">{option}</span>
               {isSelected && (
                 <CheckCircle2
                   size={18}
-                  className="ml-auto shrink-0 text-violet-400 mt-0.5"
+                  className="ml-auto shrink-0 text-brand-ink mt-0.5"
                 />
               )}
             </button>
@@ -85,7 +85,7 @@ export default function McqQuestionCard({
         })}
       </div>
 
-      <p className="mt-4 text-xs text-white/35">
+      <p className="mt-4 text-xs text-faint">
         {selectedOption !== undefined
           ? `Selected ${OPTION_LETTERS[selectedOption]} — you can change your answer before submitting`
           : "Correct answers are never shown during the test."}

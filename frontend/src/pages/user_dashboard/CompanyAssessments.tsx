@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import VideoAnswerRecorder, { InterviewCamera, type Transcript } from "./VideoAnswerRecorder";
 import { motion } from "framer-motion";
 import {
@@ -7,7 +7,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  ClipboardList,
   Clock,
   Cpu,
   FileText,
@@ -22,8 +21,12 @@ import {
   Trophy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PageHeader, Panel, PanelHeader, Tag } from "../../components/system";
+import { button as buttonStyle } from "../../components/system/styles";
 import McqQuestionCard from "../../components/McqQuestionCard";
 import { api, NetworkError } from "../../lib/api";
+import JobStatus from "../../components/JobStatus";
+import { cancelJob, follow, sendCode, type Job } from "../../lib/execution";
 import { apiTime, parseApiDate } from "../../lib/datetime";
 import type { ApiDate } from "../../lib/datetime";
 import { useAuthStore } from "../../store/AuthStore";
@@ -47,22 +50,22 @@ function Feedback({id}:{id:number}) {
     return ()=>{active=false};
   },[id]);
   if(!data)return <p role="status">{failed?"Reopen this submission to retry feedback.":"Loading feedback..."}</p>;
-  return <section className="rounded-2xl border border-white/10 p-5 space-y-3">
-    <h2 className="text-xl font-semibold">Your preparation summary</h2>
+  return <section className="rounded-xl border border-line p-5 space-y-3">
+    <h2 className="text-lg font-semibold">Your preparation summary</h2>
     <p>Indicative readiness &mdash; {data.readiness}. The company makes the hiring decision.</p>
     <p>Strengths &mdash; {data.strengths.join(", ") || "No consistent strength demonstrated yet."}</p>
-    {data.adaptive && <div className="space-y-3 rounded-xl bg-indigo-500/10 p-4">
+    {data.adaptive && <div className="space-y-3 rounded-lg bg-brand-tint p-4">
       <h3 className="font-semibold">{data.adaptive.method}</h3>
       <p>Stopped at {data.adaptive.stop} · {data.adaptive.missing} unanswered. Missing answers add no ability evidence.</p>
       <p>Ability is in logits relative to a medium item (0). Positive values suggest higher success. Smaller posterior SD means less uncertainty. These estimates do not certify competence.</p>
       {[data.adaptive.overall,...data.adaptive.skills].map((v,i)=>
-        <div className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-2" key={i}>
+        <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-2" key={i}>
           <strong>{v.topic} · {v.answered} answered</strong>
           <span>{v.ability===null?"Need at least 3 responses":"Ability "+v.ability+" · SD "+v.uncertainty}</span>
         </div>)}
       <h4>Difficulty progression</h4>
       <ol className="flex flex-wrap gap-2">{data.adaptive.progression.map((d,i)=>
-        <li className="rounded-lg bg-white/10 px-2 py-1 text-sm" key={i}>{i+1} · {d}</li>)}</ol>
+        <li className="rounded-lg bg-sunken px-2 py-1 text-sm" key={i}>{i+1} · {d}</li>)}</ol>
     </div>}
     <h3 className="font-semibold">Practice next</h3>
     <ul className="list-disc pl-5">{data.practice.map((tip,i)=><li key={i}>{tip}</li>)}</ul>
@@ -163,6 +166,7 @@ interface CandidateAssessmentStartOut {
 
 interface CandidateAssessmentAttemptOut extends CandidateAssessmentStartOut {
   answers: AssessmentAnswerOut[];
+  work?: Job[];
   submitted_at: string | null;
 }
 
@@ -360,6 +364,11 @@ export default function CompanyAssessments() {
   const [activeQ, setActiveQ] = useState(0);
 
   const [saving, setSaving] = useState(false);
+  // Accepted code that is still being graded, by question. The verdict itself is never sent.
+  const [grading, setGrading] = useState<Record<number, Job>>({});
+  const [sampleJob, setSampleJob] = useState<Job | null>(null);
+  const stops = useRef(new Map<string, () => void>());
+  useEffect(() => { const all = stops.current; return () => all.forEach(stop => stop()); }, []);
   const [sampleState, setSampleState] = useState<"running" | "retrying" | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -490,7 +499,26 @@ export default function CompanyAssessments() {
     }
   };
 
+  const followGrading = (question: number, job: Job): void => {
+    setGrading(prev => ({ ...prev, [question]: job }));
+    if (job.finished) return;
+    stops.current.get("q" + question)?.();
+    stops.current.set("q" + question, follow(job.id, next => {
+      // A newer submission replaced this one. Its own job is followed instead.
+      if (next.status !== "cancelled") setGrading(prev => ({ ...prev, [question]: next }));
+    }));
+  };
+
+  const stopFollowing = (): void => {
+    stops.current.forEach(stop => stop());
+    stops.current.clear();
+    setGrading({});
+    setSampleJob(null);
+  };
+
   const restoreAttempt = (data: CandidateAssessmentAttemptOut): void => {
+    stopFollowing();
+    data.work?.forEach(job => { if (job.question !== null) followGrading(job.question, job); });
     const sel: Record<number, number> = {};
     const savedSel: Record<number, number> = {};
     const verdicts: Record<number, AssessmentAnswerOut> = {};
@@ -577,6 +605,7 @@ export default function CompanyAssessments() {
   };
 
   const resetAttemptState = (): void => {
+    stopFollowing();
     setSpoken(null);
     setExample(undefined);
     setRecording(false);
@@ -763,14 +792,17 @@ export default function CompanyAssessments() {
     }
     setSaving(true);
     try {
-      const res = await api.post<AssessmentAnswerOut>(
+      const { job, result } = await sendCode<AssessmentAnswerOut>(
         `/me/assessments/${attempt.assessment_id}/answers`,
         {
           question_id: question.id,
           language: lang,
           code,
-        }
+        },
+        !!attempt.work
       );
+      if (job) followGrading(question.id, job);
+      const res = result ?? (job?.answer as AssessmentAnswerOut);
       setSavedCode((prev) => ({ ...prev, [question.id]: code }));
       setSavedLang((prev) => ({ ...prev, [question.id]: lang }));
       setVerdictByQ((prev) => ({ ...prev, [question.id]: res }));
@@ -975,13 +1007,13 @@ export default function CompanyAssessments() {
   // -------------------------------------------------------------------------
 
   const ErrorBanner = ({ message }: { message: string }) => (
-    <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+    <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
       {message}
     </div>
   );
 
   const WarnBanner = ({ message }: { message: string }) => (
-    <div className="p-4 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm">
+    <div className="p-4 rounded-lg bg-warn-tint border border-warn/25 text-warn text-sm">
       {message}
     </div>
   );
@@ -990,59 +1022,25 @@ export default function CompanyAssessments() {
     <button
       onClick={() => void backToList()}
       disabled={!!attempt?.adaptive && (saving || submitting)}
-      className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
+      className="flex items-center gap-2 text-faint hover:text-ink text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
     </button>
   );
 
   const StatusBadge = ({ a }: { a: CandidateAssessmentAssignmentOut }) => {
-    if (a.status === "submitted") {
-      return (
-        <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-emerald-500/15 border-emerald-500/30 text-emerald-300">
-          Completed
-        </span>
-      );
-    }
-    if (a.status === "in_progress") {
-      return (
-        <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-violet-500/15 border-violet-500/30 text-violet-300">
-          In progress
-        </span>
-      );
-    }
-    if (isWindowPending(a)) {
-      return (
-        <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-yellow-500/15 border-yellow-500/30 text-yellow-300">
-          Not started
-        </span>
-      );
-    }
-    if (isWindowOver(a)) {
-      return (
-        <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-red-500/15 border-red-500/30 text-red-300">
-          Window closed
-        </span>
-      );
-    }
-    if (a.unavailable_reason) {
-      // Published state changes (or the window closes) are reported by the
-      // backend; an "Open" badge here would promise a start that gets rejected.
-      return (
-        <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-white/10 border-white/20 text-white/60">
-          Unavailable
-        </span>
-      );
-    }
-    return (
-      <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border bg-blue-500/15 border-blue-500/30 text-blue-300">
-        Open
-      </span>
-    );
+    if (a.status === "submitted") return <Tag tone="good">Completed</Tag>;
+    if (a.status === "in_progress") return <Tag tone="brand">In progress</Tag>;
+    if (isWindowPending(a)) return <Tag tone="warn">Not started</Tag>;
+    if (isWindowOver(a)) return <Tag tone="bad">Window closed</Tag>;
+    // Published state changes (or the window closes) are reported by the
+    // backend; an "Open" badge here would promise a start that gets rejected.
+    if (a.unavailable_reason) return <Tag>Unavailable</Tag>;
+    return <Tag tone="info">Open</Tag>;
   };
 
   const SectionTypeChip = ({ sectionType }: { sectionType: SectionType }) => (
-    <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
+    <span className="text-xs px-2.5 py-1 rounded-full bg-brand-tint text-brand-ink">
       {sectionLabel(sectionType)}
     </span>
   );
@@ -1051,167 +1049,58 @@ export default function CompanyAssessments() {
   // Screens
   // -------------------------------------------------------------------------
 
-  const renderList = () => (
-    <div className="space-y-8">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-4xl font-bold flex items-center gap-3">
-            <ClipboardList size={32} className="text-violet-400" />
-            Company Assessments
-          </h1>
-          <p className="text-white/50 mt-2">
-            Assessments scheduled by companies for your applications. Start
-            them before their deadline — your progress is saved as you go.
-          </p>
-        </div>
+  const row = (a: CandidateAssessmentAssignmentOut, facts: (string | null | false)[], action: ReactNode) => (
+    <li key={a.assessment_id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-4">
+      <div className="min-w-0 flex-1 basis-64">
+        <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold tracking-[-0.01em]">{a.title}</h3><StatusBadge a={a} /></div>
+        <p className="mt-0.5 text-sm text-soft">{[a.company_name, ...facts].filter(Boolean).join(" · ")}</p>
       </div>
+      {action}
+    </li>
+  );
+
+  const renderList = () => (
+    <div className="max-w-5xl space-y-6 text-ink [overflow-wrap:anywhere]">
+      <PageHeader title="Company Assessments" text="Tests that companies set for your applications. Start before the deadline. Your progress is saved as you go." />
 
       {initError && <ErrorBanner message={initError} />}
       {actionError && <ErrorBanner message={actionError} />}
 
-      {/* IN PROGRESS */}
       {inProgressAssignments.length > 0 && (
-        <div className="p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
-          <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-            <Clock size={18} className="text-violet-300" /> In progress
-          </h2>
-          <div className="space-y-3">
-            {inProgressAssignments.map((a) => {
-              const deadline = effectiveDeadlineAt(a);
-              return (
-                <motion.div
-                  key={a.assessment_id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4 hover:bg-white/10 transition"
-                >
-                  <div>
-                    <p className="font-semibold">{a.title}</p>
-                    <p className="text-white/50 text-sm">{a.company_name}</p>
-                    <p className="text-white/40 text-xs mt-1">
-                      {a.duration_minutes
-                        ? `${a.duration_minutes} min • `
-                        : ""}
-                      started {formatDate(a.started_at)}
-                      {deadline !== null
-                        ? ` • deadline ${formatDateTime(deadline)}`
-                        : ""}
-                    </p>
-                  </div>
-                  <Button
-                    onClick={() => void openInstructions(a)}
-                    className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
-                  >
-                    <Play size={16} /> Resume
-                  </Button>
-                </motion.div>
-              );
-            })}
-          </div>
-        </div>
+        <Panel aria-labelledby="in-progress" className="border-l-4 border-l-sun">
+          <PanelHeader id="in-progress" title="In progress" />
+          <ul className="divide-y divide-line">{inProgressAssignments.map((a) => {
+            const deadline = effectiveDeadlineAt(a);
+            return row(a, [!!a.duration_minutes && `${a.duration_minutes} min`, `started ${formatDate(a.started_at)}`, deadline !== null && `deadline ${formatDateTime(deadline)}`],
+              <button type="button" className={buttonStyle.primary} onClick={() => void openInstructions(a)}><Play size={16} aria-hidden /> Resume</button>);
+          })}</ul>
+        </Panel>
       )}
 
-      {/* AVAILABLE */}
-      <div>
-        <h2 className="text-2xl font-semibold mb-4">Available for you</h2>
+      <Panel aria-labelledby="available">
+        <PanelHeader id="available" title="Available for you" />
         {pendingAssignments.length === 0 ? (
-          <p className="text-white/50">
-            No new assessments have been assigned to you yet. When a company
-            schedules one, it will appear here.
-          </p>
+          <p className="px-5 pb-5 pt-1 text-sm text-soft">Nothing to do right now. When a company sets a test for you, it appears here and under the bell.</p>
         ) : (
-          <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {pendingAssignments.map((a, index) => {
-              const blocked = startBlockedReason(a);
-              return (
-                <motion.div
-                  key={a.assessment_id}
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: index * 0.05 }}
-                  className="p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition flex flex-col gap-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-lg font-semibold">{a.title}</h3>
-                      <p className="text-white/60 text-sm">{a.company_name}</p>
-                    </div>
-                    <StatusBadge a={a} />
-                  </div>
-                  <p className="text-white/40 text-xs">
-                    {a.duration_minutes ? `${a.duration_minutes} min` : "Untimed"}
-                    {a.starts_at ? ` • opens ${formatDateTime(a.starts_at)}` : ""}
-                    {!a.starts_at && a.ends_at
-                      ? ` • closes ${formatDateTime(a.ends_at)}`
-                      : ""}
-                  </p>
-                  <Button
-                    size="sm"
-                    disabled={blocked !== null}
-                    onClick={() => void openInstructions(a)}
-                    className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto disabled:from-white/10 disabled:to-white/10 disabled:text-white/40"
-                  >
-                    {isWindowPending(a)
-                      ? "Opens later"
-                      : isWindowOver(a)
-                      ? "Window closed"
-                      : blocked
-                      ? "Not Available"
-                      : "Start Assessment"}
-                  </Button>
-                </motion.div>
-              );
-            })}
-          </div>
+          <ul className="divide-y divide-line">{pendingAssignments.map((a) => {
+            const blocked = startBlockedReason(a);
+            return row(a, [a.duration_minutes ? `${a.duration_minutes} min` : "Untimed", !!a.starts_at && `opens ${formatDateTime(a.starts_at)}`, !!a.ends_at && `closes ${formatDateTime(a.ends_at)}`],
+              <button type="button" className={buttonStyle.primary} disabled={blocked !== null} onClick={() => void openInstructions(a)}>
+                {isWindowPending(a) ? "Opens later" : isWindowOver(a) ? "Window closed" : blocked ? "Not Available" : "Start Assessment"}</button>);
+          })}</ul>
         )}
-      </div>
+      </Panel>
 
-      {/* COMPLETED */}
-      <div>
-        <h2 className="text-2xl font-semibold mb-4">Completed</h2>
+      <Panel aria-labelledby="completed">
+        <PanelHeader id="completed" title="Completed" />
         {completedAssignments.length === 0 ? (
-          <p className="text-white/50">
-            No completed assessments yet. Your submitted assessments will
-            appear here.
-          </p>
+          <p className="px-5 pb-5 pt-1 text-sm text-soft">Your submitted assessments will appear here.</p>
         ) : (
-          <div className="space-y-3">
-            {completedAssignments.map((a) => (
-              <motion.div
-                key={a.assessment_id}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
-              >
-                <div>
-                  <p className="font-semibold">
-                    {a.title}
-                    <span className="ml-2 text-white/40 text-sm font-normal">
-                      {a.company_name}
-                    </span>
-                  </p>
-                  <p className="text-white/40 text-xs mt-1">
-                    Submitted {formatDate(a.submitted_at)}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  onClick={() => void openCompletedAttempt(a)}
-                  disabled={beginning}
-                  className="bg-white/10 text-white hover:bg-white/20"
-                >
-                  {beginning ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <FileText size={14} />
-                  )}
-                  View
-                </Button>
-              </motion.div>
-            ))}
-          </div>
+          <ul className="divide-y divide-line">{completedAssignments.map((a) => row(a, [`submitted ${formatDate(a.submitted_at)}`],
+            <button type="button" className={buttonStyle.secondary} disabled={beginning} onClick={() => void openCompletedAttempt(a)}>
+              {beginning ? <Loader2 size={15} aria-hidden className="animate-spin" /> : <FileText size={15} aria-hidden />} View</button>))}</ul>
         )}
-      </div>
+      </Panel>
     </div>
   );
 
@@ -1219,7 +1108,7 @@ export default function CompanyAssessments() {
     if (!selected) {
       return (
         <div className="space-y-8">
-          <h1 className="text-4xl font-bold">Company Assessments</h1>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold">Company Assessments</h1>
           <ErrorBanner message="Could not load this assessment's details." />
         </div>
       );
@@ -1255,13 +1144,13 @@ export default function CompanyAssessments() {
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-8 rounded-3xl bg-gradient-to-br from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl"
+          className="p-6 rounded-xl bg-surface border border-line shadow-panel"
         >
-          <p className="text-sm text-white/50">{selected.company_name}</p>
-          <h1 className="text-3xl md:text-4xl font-bold mt-1">
+          <p className="text-sm text-faint">{selected.company_name}</p>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold mt-1">
             {selected.title}
           </h1>
-          <p className="text-white/60 text-sm mt-2">
+          <p className="text-soft text-sm mt-2">
             {selected.duration_minutes
               ? `${selected.duration_minutes} minute limit`
               : "No time limit"}
@@ -1277,10 +1166,10 @@ export default function CompanyAssessments() {
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-6 rounded-2xl bg-white/5 border border-white/10"
+            className="p-6 rounded-xl bg-surface border border-line"
           >
             <h2 className="text-lg font-semibold mb-2">About this assessment</h2>
-            <p className="text-white/70 leading-relaxed">
+            <p className="text-soft leading-relaxed">
               {selected.description}
             </p>
           </motion.div>
@@ -1290,16 +1179,16 @@ export default function CompanyAssessments() {
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-6 rounded-2xl bg-white/5 border border-white/10"
+            className="p-6 rounded-xl bg-surface border border-line"
           >
             <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
-              <ListChecks size={18} className="text-violet-400" /> Sections
+              <ListChecks size={18} className="text-brand-ink" /> Sections
             </h2>
             <div className="space-y-3">
               {sections.map((section) => (
                 <div
                   key={section.id}
-                  className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-black/20 border border-white/10"
+                  className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-lg bg-sunken border border-line"
                 >
                   <p className="font-medium">{section.title}</p>
                   <SectionTypeChip sectionType={section.section_type} />
@@ -1313,18 +1202,18 @@ export default function CompanyAssessments() {
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-6 rounded-2xl bg-white/5 border border-white/10"
+            className="p-6 rounded-xl bg-surface border border-line"
           >
             <h2 className="text-lg font-semibold mb-2 flex items-center gap-2">
-              <HelpCircle size={18} className="text-violet-400" /> Instructions
+              <HelpCircle size={18} className="text-brand-ink" /> Instructions
             </h2>
-            <p className="text-white/70 leading-relaxed whitespace-pre-wrap">
+            <p className="text-soft leading-relaxed whitespace-pre-wrap">
               {selected.instructions}
             </p>
           </motion.div>
         )}
 
-        <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/50 text-sm">
+        <div className="p-4 rounded-lg bg-sunken border border-line text-faint text-sm">
           Answers are saved as you go. Correct answers, scores, and results are
           shared by the company after review and are never shown during the
           assessment.
@@ -1335,7 +1224,7 @@ export default function CompanyAssessments() {
             <Button
               onClick={() => void openCompletedAttempt(selected)}
               disabled={beginning}
-              className="bg-white/10 text-white hover:bg-white/20"
+              className="border border-line-strong bg-surface text-ink hover:bg-sunken"
             >
               {beginning ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -1348,7 +1237,7 @@ export default function CompanyAssessments() {
             <Button
               onClick={() => void beginAttempt(selected)}
               disabled={beginning}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {beginning ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -1361,7 +1250,7 @@ export default function CompanyAssessments() {
             <Button
               onClick={() => void beginAttempt(selected)}
               disabled={beginning || blocked !== null}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {beginning ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -1402,10 +1291,10 @@ export default function CompanyAssessments() {
               }
               className={`w-9 h-9 rounded-lg border text-xs font-semibold transition flex items-center justify-center ${
                 isCurrent
-                  ? "bg-violet-500 text-white border-violet-400 ring-2 ring-violet-500/40"
+                  ? "bg-brand text-on-brand border-brand ring-2 ring-brand/40"
                   : answered
-                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25"
-                  : "bg-white/5 text-white/50 border-white/10 hover:bg-white/10"
+                  ? "bg-good-tint text-good border-good/25 hover:bg-good-tint"
+                  : "bg-sunken text-faint border-line hover:bg-sunken"
               }`}
             >
               {answered ? <Check size={14} /> : index + 1}
@@ -1428,32 +1317,32 @@ export default function CompanyAssessments() {
     return (
       <div className="space-y-6">
         <div>
-          <h2 className="text-2xl font-bold flex items-center gap-3 mb-4">
-            <Braces size={22} className="text-violet-400" />
+          <h2 className="text-lg font-semibold flex items-center gap-3 mb-4">
+            <Braces size={22} className="text-brand-ink" />
             {question.title || "Coding question"}
           </h2>
-          <p className="text-white/80 leading-relaxed whitespace-pre-wrap">
+          <p className="text-ink leading-relaxed whitespace-pre-wrap">
             {question.question_text}
           </p>
         </div>
 
         <div className="grid md:grid-cols-2 gap-4">
           {question.input_format && (
-            <div className="p-4 rounded-xl bg-black/20 border border-white/10">
-              <h3 className="text-xs uppercase tracking-wider text-violet-300 mb-1.5 flex items-center gap-1.5">
+            <div className="p-4 rounded-lg bg-sunken border border-line">
+              <h3 className="text-xs text-brand-ink mb-1.5 flex items-center gap-1.5">
                 <Terminal size={13} /> Input format
               </h3>
-              <p className="text-white/70 text-sm whitespace-pre-wrap">
+              <p className="text-soft text-sm whitespace-pre-wrap">
                 {question.input_format}
               </p>
             </div>
           )}
           {question.output_format && (
-            <div className="p-4 rounded-xl bg-black/20 border border-white/10">
-              <h3 className="text-xs uppercase tracking-wider text-violet-300 mb-1.5 flex items-center gap-1.5">
+            <div className="p-4 rounded-lg bg-sunken border border-line">
+              <h3 className="text-xs text-brand-ink mb-1.5 flex items-center gap-1.5">
                 <ListChecks size={13} /> Output format
               </h3>
-              <p className="text-white/70 text-sm whitespace-pre-wrap">
+              <p className="text-soft text-sm whitespace-pre-wrap">
                 {question.output_format}
               </p>
             </div>
@@ -1461,11 +1350,11 @@ export default function CompanyAssessments() {
         </div>
 
         {question.constraints && (
-          <div className="p-4 rounded-xl bg-yellow-500/5 border border-yellow-500/20">
-            <h3 className="text-xs uppercase tracking-wider text-yellow-300 mb-1.5 flex items-center gap-1.5">
+          <div className="p-4 rounded-lg bg-warn-tint border border-warn/25">
+            <h3 className="text-xs text-warn mb-1.5 flex items-center gap-1.5">
               <Lightbulb size={13} /> Constraints
             </h3>
-            <p className="text-white/70 text-sm whitespace-pre-wrap">
+            <p className="text-soft text-sm whitespace-pre-wrap">
               {question.constraints}
             </p>
           </div>
@@ -1473,27 +1362,27 @@ export default function CompanyAssessments() {
 
         {question.sample_cases && question.sample_cases.length > 0 && (
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-white/80">
+            <h3 className="text-sm font-semibold text-ink">
               Sample test cases
             </h3>
             {question.sample_cases.map((sc, i) => (
               <div
                 key={i}
-                className="grid md:grid-cols-2 gap-3 p-4 rounded-xl bg-black/20 border border-white/10"
+                className="grid md:grid-cols-2 gap-3 p-4 rounded-lg bg-sunken border border-line"
               >
                 <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/40 mb-1">
+                  <p className="text-xs text-faint mb-1">
                     Sample input
                   </p>
-                  <pre className="bg-black/40 rounded-lg p-3 text-emerald-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                  <pre className="bg-sunken rounded-lg p-3 text-ink text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                     {sc.input}
                   </pre>
                 </div>
                 <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/40 mb-1">
+                  <p className="text-xs text-faint mb-1">
                     Expected output
                   </p>
-                  <pre className="bg-black/40 rounded-lg p-3 text-blue-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                  <pre className="bg-sunken rounded-lg p-3 text-ink text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                     {sc.expected}
                   </pre>
                 </div>
@@ -1502,21 +1391,21 @@ export default function CompanyAssessments() {
           </div>
         )}
 
-        <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+        <div className="p-6 rounded-xl bg-surface border border-line">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h3 className="text-base font-semibold flex items-center gap-2">
-              <Cpu size={17} className="text-violet-400" /> Your solution
+              <Cpu size={17} className="text-brand-ink" /> Your solution
             </h3>
-            <label htmlFor="coding-language" className="text-xs text-white/50">Language</label>
+            <label htmlFor="coding-language" className="text-xs text-faint">Language</label>
             <select
               id="coding-language"
               value={lang}
               onChange={(e) => setLanguage(question, e.target.value)}
               disabled={saving || submitting}
-              className="bg-white/10 border border-white/20 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
+              className="bg-sunken border border-line-strong text-ink text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand/40"
             >
               {langs.map((l) => (
-                <option key={l} value={l} className="bg-slate-900">
+                <option key={l} value={l} className="bg-surface">
                   {LANG_LABELS[l as CodingLang]}
                 </option>
               ))}
@@ -1529,11 +1418,11 @@ export default function CompanyAssessments() {
             disabled={saving || submitting}
             spellCheck={false}
             placeholder={`Write your ${LANG_LABELS[lang as CodingLang]} solution here. Read the input from stdin and write the answer to stdout.`}
-            className="w-full h-64 rounded-xl bg-black/40 border border-white/10 p-4 font-mono text-sm text-emerald-200 focus:outline-none focus:ring-2 focus:ring-violet-500/50 disabled:opacity-60 resize-y"
+            className="w-full h-64 rounded-lg bg-sunken border border-line p-4 font-mono text-sm text-ink focus:outline-none focus:ring-2 focus:ring-brand/40 disabled:opacity-60 resize-y"
           />
 
           <div className="flex flex-wrap items-center gap-3 mt-4">
-            {!!question.sample_cases?.length && <Button disabled={!code.trim() || saving || submitting}
+            {!!question.sample_cases?.length && <Button variant="outline" disabled={!code.trim() || saving || submitting}
               onClick={async()=>{
                 if(!attempt)return;
                 setSaving(true);
@@ -1541,8 +1430,20 @@ export default function CompanyAssessments() {
                 setExample(undefined);
                 setSampleState("running");
                 const session = useAuthStore.getState().token;
-                const run = () => api.post<{examples:string[]}>("/me/assessments/"+attempt.assessment_id+"/samples",
-                  {question_id:question.id,language:lang,code});
+                const run = async () => {
+                  const { job, result } = await sendCode<{examples:string[]}>("/me/assessments/"+attempt.assessment_id+"/samples",
+                    {question_id:question.id,language:lang,code});
+                  if (!job) return result!;
+                  setSampleJob(job);
+                  const last = await new Promise<Job>(done => {
+                    const stop = follow(job.id, next => { setSampleJob(next); if (next.finished) done(next); });
+                    stops.current.set("sample", () => { stop(); done({...job,status:"cancelled",finished:true}); });
+                  });
+                  setSampleJob(null);
+                  if (last.status === "cancelled") return {examples:[]};
+                  if (last.status !== "succeeded") throw new Error(last.message);
+                  return last.result as {examples:string[]};
+                };
                 try {
                   // Samples have no database side effects. Never replay grades or submissions here.
                   const result = await run().catch(async error => {
@@ -1552,7 +1453,7 @@ export default function CompanyAssessments() {
                     if (!session || session !== useAuthStore.getState().token || submittingRef.current) throw error;
                     return run();
                   });
-                  setExample({id:question.id,lang,code,message:result.examples.map((s,i)=>"Example "+(i+1)+" - "+s.replace(/_/g," ")).join(", ")});
+                  if (result.examples.length) setExample({id:question.id,lang,code,message:result.examples.map((s,i)=>"Example "+(i+1)+" - "+s.replace(/_/g," ")).join(", ")});
                 } catch(err){setActionError(errMessage(err,"Example run failed."))}
                 finally{setSampleState(null);setSaving(false)}
               }}>
@@ -1569,23 +1470,26 @@ export default function CompanyAssessments() {
                 );
               }}
               disabled={saving || submitting}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {saving && !sampleState ? (
                 <Loader2 size={16} className="animate-spin" />
               ) : (
                 <Play size={16} />
               )}
-              {saving && !sampleState ? "Grading..." : "Save & Grade"}
+              {saving && !sampleState ? "Saving..." : "Save & Grade"}
             </Button>
-            <span className="text-xs text-white/40">
-              Saving runs your code against the test cases — you can re-submit
-              a better answer before the timer ends.
+            <span className="text-xs text-faint">
+              Saving stores your code and grades it in the background. You can
+              save a better answer before the timer ends. The last one counts.
             </span>
           </div>
 
+          {sampleJob && <JobStatus job={sampleJob} onCancel={() => void cancelJob(sampleJob.id).catch(() => undefined)} />}
+          {grading[question.id] && savedCode[question.id] === code && <JobStatus job={grading[question.id]} />}
+
           {verdict && (
-            <p role="status" className="mt-5 text-sm text-white/70">
+            <p role="status" className="mt-5 text-sm text-soft">
               {savedCode[question.id] === code && savedLang[question.id] === lang
                 ? "Answer saved. Results will be shared by the company after review."
                 : !code.trim()
@@ -1604,7 +1508,7 @@ export default function CompanyAssessments() {
     if (!attempt) {
       return (
         <div className="space-y-8">
-          <h1 className="text-4xl font-bold">{selected?.title || "Assessment"}</h1>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold">{selected?.title || "Assessment"}</h1>
           <ErrorBanner message="Could not load the current assessment." />
         </div>
       );
@@ -1615,14 +1519,14 @@ export default function CompanyAssessments() {
         <div className="space-y-8">
           <div className="flex flex-wrap items-center justify-between gap-4">
             {backButton("Back")}
-            <span className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border bg-white/10 border-white/10 text-white/70">
-              <Clock size={13} className="text-yellow-400" />
+            <span className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border bg-sunken border-line text-soft">
+              <Clock size={13} className="text-warn" />
               {timerLeft != null ? formatTime(timerLeft) : "—"}
             </span>
           </div>
-          <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
-            <h2 className="text-xl font-semibold mb-2">{attempt.title}</h2>
-            <p className="text-white/50">
+          <div className="p-6 rounded-xl bg-surface border border-line">
+            <h2 className="text-lg font-semibold mb-2">{attempt.title}</h2>
+            <p className="text-faint">
               This assessment currently has no questions. Submit to mark it
               complete.
             </p>
@@ -1631,7 +1535,7 @@ export default function CompanyAssessments() {
             <Button
               onClick={() => void submitTest(false)}
               disabled={submitting}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {submitting ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -1677,11 +1581,11 @@ export default function CompanyAssessments() {
           <span
             className={`flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border ${
               timerDanger
-                ? "bg-red-500/15 border-red-500/30 text-red-300"
-                : "bg-white/10 border-white/10 text-white/70"
+                ? "bg-bad-tint border-bad/25 text-bad"
+                : "bg-sunken border-line text-soft"
             }`}
           >
-            <Clock size={13} className="text-yellow-400" />
+            <Clock size={13} className="text-warn" />
             {timerLeft != null ? formatTime(timerLeft) : "—"}
             {submitting ? (
               <Loader2 size={13} className="animate-spin" />
@@ -1691,8 +1595,8 @@ export default function CompanyAssessments() {
 
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">{attempt.title}</h1>
-            <p className="text-white/50 mt-1">
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold">{attempt.title}</h1>
+            <p className="text-faint mt-1">
               {attempt.company_name}
               {attempt.duration_minutes
                 ? ` • ${attempt.duration_minutes} minute limit`
@@ -1703,21 +1607,21 @@ export default function CompanyAssessments() {
             </p>
           </div>
           {adaptive ? <span>Adaptive · Question {adaptive.position} of up to {adaptive.limit}</span> :
-          <span className="text-sm text-white/60">
-            <span className="text-white font-semibold">{answeredCount}</span> of{" "}
+          <span className="text-sm text-soft">
+            <span className="text-ink font-semibold">{answeredCount}</span> of{" "}
             {totalQuestions} answered
           </span>}
         </div>
 
         {/* Progress bar */}
-        {adaptive ? <p className="rounded-xl bg-indigo-500/15 p-4">Each answer locks when you continue. The next question depends on previous responses. The test submits automatically at the configured stopping point or deadline.</p> : <div>
-          <div className="flex items-center justify-between text-xs text-white/50 mb-1.5">
+        {adaptive ? <p className="rounded-lg bg-brand-tint p-4">Each answer locks when you continue. The next question depends on previous responses. The test submits automatically at the configured stopping point or deadline.</p> : <div>
+          <div className="flex items-center justify-between text-xs text-faint mb-1.5">
             <span>Your progress</span>
             <span>{Math.round(progress)}%</span>
           </div>
-          <div className="h-2.5 w-full bg-white/10 rounded-full overflow-hidden">
+          <div className="h-2.5 w-full bg-sunken rounded-full overflow-hidden">
             <motion.div
-              className="h-2.5 rounded-full bg-gradient-to-r from-violet-500 to-blue-500"
+              className="h-2.5 rounded-full bg-brand"
               initial={{ width: 0 }}
               animate={{ width: `${progress}%` }}
               transition={{ duration: 0.5 }}
@@ -1747,17 +1651,17 @@ export default function CompanyAssessments() {
                   void goTo(flatIndexForSection(section.id));
                 }}
                 disabled={saving || submitting}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-sm transition ${
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-sm transition ${
                   isActive
-                    ? "bg-violet-500/15 border-violet-500/40 text-white"
-                    : "bg-white/5 border-white/10 text-white/60 hover:bg-white/10"
+                    ? "bg-brand-tint border-brand/30 text-ink"
+                    : "bg-surface border-line text-soft hover:bg-sunken"
                 }`}
               >
-                <span className="text-[11px] uppercase tracking-wider text-violet-300">
+                <span className="text-xs text-brand-ink">
                   {sectionLabel(section.section_type)}
                 </span>
                 {section.title}
-                <span className="text-[11px] text-white/40">
+                <span className="text-xs text-faint">
                   {sectionAnswered}/{section.questions.length}
                 </span>
               </button>
@@ -1766,8 +1670,8 @@ export default function CompanyAssessments() {
         </div>
 
         {/* Question map for the current section */}
-        <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-2">
-          <p className="text-[11px] uppercase tracking-wider text-white/40">
+        <div className="p-4 rounded-lg bg-sunken border border-line space-y-2">
+          <p className="text-xs text-faint">
             Jump to question
           </p>
           {renderQuestionMap()}
@@ -1780,8 +1684,8 @@ export default function CompanyAssessments() {
             animate={{ opacity: 1, y: 0 }}
           >
             {question.question_type === "interview" ? (
-              <section className="space-y-4 rounded-2xl bg-white/5 p-5">
-                <h2 className="text-xl font-medium">{question.question_text}</h2>
+              <section className="space-y-4 rounded-xl border border-line bg-surface p-5">
+                <h2 className="text-lg font-medium">{question.question_text}</h2>
                 {verdictByQ[question.id] && <p>Answer saved. Record again to replace it.</p>}
                 <InterviewCamera onStream={setStream}/>
                 <VideoAnswerRecorder localOnly stream={stream} enabled={!saving && !submitting}
@@ -1793,7 +1697,7 @@ export default function CompanyAssessments() {
                 </Button>
               </section>
             ) : question.question_type === "coding" ? (
-              <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-6 rounded-xl bg-surface border border-line">
                 {renderCodingQuestion(question)}
               </div>
             ) : (
@@ -1811,7 +1715,7 @@ export default function CompanyAssessments() {
 
         {adaptive ? <Button onClick={()=>void lockAnswer()}
           disabled={saving || submitting || timerLeft===0 || !question || mcqSelections[question.id]===undefined}
-          className="w-full bg-indigo-600 text-white">
+          className="w-full bg-brand text-on-brand">
           {saving?"Saving…":adaptive.position===adaptive.limit?"Lock answer and submit":"Lock answer and continue"}
         </Button> : <>
         {/* Navigation */}
@@ -1820,13 +1724,13 @@ export default function CompanyAssessments() {
             variant="outline"
             onClick={() => void goTo(activeQ - 1)}
             disabled={activeQ === 0 || saving || submitting}
-            className="border-white/15 text-white/70 hover:bg-white/5"
+            className="border-line-strong text-soft hover:bg-sunken"
           >
             <ChevronLeft size={16} />
             Previous
           </Button>
 
-          <div className="text-sm text-white/50">
+          <div className="text-sm text-faint">
             Question {activeQ + 1} of {totalQuestions}
           </div>
 
@@ -1835,7 +1739,7 @@ export default function CompanyAssessments() {
               <Button
                 onClick={() => void goTo(activeQ + 1)}
                 disabled={saving || submitting}
-                className="bg-white/10 text-white hover:bg-white/15"
+                className="border border-line-strong bg-surface text-ink hover:bg-sunken"
               >
                 Next
                 <ChevronRight size={16} />
@@ -1844,7 +1748,7 @@ export default function CompanyAssessments() {
             <Button
               onClick={() => void submitTest(false)}
               disabled={recording || submitting || saving || timerLeft === 0}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {submitting ? (
                 <>
@@ -1873,27 +1777,34 @@ export default function CompanyAssessments() {
           {backButton("Back")}
           <Button
             onClick={() => void backToList()}
-            className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            className="bg-brand hover:bg-brand-hover text-on-brand"
           >
             <RotateCcw size={16} /> Back to Assessments
           </Button>
         </div>
 
-        <div className="p-8 rounded-2xl bg-white/5 border border-white/10 space-y-4">
-          <h1 className="text-3xl font-bold flex items-center gap-3">
-            <Trophy size={30} className="text-yellow-400" /> Assessment Submitted
+        <div className="p-6 rounded-xl bg-surface border border-line space-y-4">
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+            <Trophy size={24} className="text-warn" /> Assessment Submitted
           </h1>
-          <p className="text-white/60">
+          <p className="text-soft">
             {title} · {company}
           </p>
-          <p className="text-white/50 text-sm">
+          <p className="text-faint text-sm">
             Submitted {formatDate(submittedAt)}
           </p>
-          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm">
+          <div className="p-4 rounded-lg bg-good-tint border border-good/25 text-good text-sm">
             Your submission has been recorded. The company will review it and
             share any next steps. Detailed scores remain private.
           </div>
-          {(attempt || selected) && <Feedback key={(attempt || selected)!.assessment_id} id={(attempt || selected)!.assessment_id}/>}
+          {Object.values(grading).some(job => !job.finished) && <p role="status" className="flex items-center gap-3 text-sm text-soft">
+            <Loader2 size={16} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+            Your last code is still being graded. Nothing is missing, and you can leave this page.
+          </p>}
+          {Object.values(grading).some(job => job.finished && job.status !== "succeeded") && <p role="status" className="text-sm text-warn">
+            A system fault stopped the grading of an answer. The answer is saved, does not count against you and will be reviewed.
+          </p>}
+          {(attempt || selected) && !Object.values(grading).some(job => job.finished ? job.status !== "succeeded" : true) && <Feedback key={(attempt || selected)!.assessment_id} id={(attempt || selected)!.assessment_id}/>}
         </div>
 
         {actionError && <ErrorBanner message={actionError} />}
@@ -1907,7 +1818,7 @@ export default function CompanyAssessments() {
 
   if (view === "loading") {
     return (
-      <div className="flex items-center gap-3 text-white/60 py-16">
+      <div className="flex items-center gap-3 text-soft py-16">
         <Loader2 size={20} className="animate-spin" />
         Loading your company assessments...
       </div>

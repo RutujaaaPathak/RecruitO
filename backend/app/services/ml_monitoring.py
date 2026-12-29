@@ -43,7 +43,7 @@ def deployment():
             return dict(model=model["kind"], version=digest, status="Approved")
     except Exception:
         configured = True
-    return dict(model="ATS", version="ats-evidence-v3",
+    return dict(model="ATS", version="ats-evidence-v4",
                 status="Verification failed" if configured else "No ML model configured")
 
 

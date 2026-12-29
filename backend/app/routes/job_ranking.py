@@ -1,9 +1,10 @@
 # RecruitO ranking — application-scoped review. No hiring status writes.
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import text
+from sqlalchemy import case, exists, select, text
 from sqlalchemy.orm import Session
 from app import models as m
+from app.services import resume_versions
 from app.deps import get_db, get_company_for_user, require_company_approved
 from app.routes.jobs import company_scoped
 from app.routes.account_settings import visible
@@ -35,11 +36,19 @@ def applicants(db, job_id):
 
 def application_resume(db):
     # Only consider documents already uploaded when the candidate applied.
-    return (db.query(m.Resume.parsed_text)
+    earlier = (db.query(m.Resume.parsed_text)
               .filter(m.Resume.user_id == m.Application.user_id,
                       m.Resume.uploaded_at <= m.Application.created_at)
               .order_by(m.Resume.uploaded_at.desc(), m.Resume.id.desc())
               .limit(1).correlate(m.Application).scalar_subquery())
+    if not resume_versions.ready(db):
+        return earlier
+    # The recorded copy wins, also when it says that no resume was submitted.
+    saved = m.resume_tables["snapshots"].c
+    mine = saved.application == m.Application.id
+    return case((exists().where(mine).correlate(m.Application),
+                 select(saved.resume_text).where(mine).correlate(m.Application).scalar_subquery()),
+                else_=earlier)
 
 
 @router.post("/{job_id}/ranking")

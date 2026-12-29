@@ -20,9 +20,14 @@ Name the exact concept tested explicitly in the question. Avoid open-ended quest
 where multiple different designs could be correct. Each question should specify
 a concrete engineering scenario and ask for a mechanism,
 a reason and a verification step. Prefer objectively checkable concepts over personal
-experience. Use the listed theme but vary the scenario. Keep the question under 60 words.
-Retain the exact literal [SKILL] token as context in each question and [ROLE] in the first.
-Those placeholders are filled later. Avoid assuming a particular language or framework.
+experience. Use the listed theme but vary the scenario. The question is read aloud, so write
+it the way an interviewer speaks: one or two short sentences, under 45 words.
+[SKILL] is replaced later by a technology name such as a language, framework or database, and
+[ROLE] by a job title. You do not know which, so never claim anything about [SKILL] itself:
+no "which feature of [SKILL]" and no "[SKILL] indexing". Use it only to set the scene, exactly
+once per question, as in "In a project that uses [SKILL], ...", and then ask about a general
+engineering concept that applies to any technology. Use [ROLE] in the first question only,
+as in "As a [ROLE] on a project that uses [SKILL], ...".
 The three points together form the model answer: core technical fact, reasoning or
 trade-off, and an example or verification. Each must be a separate, short, affirmative
 declarative sentence under 24 words with an explicit subject, meaningful on its own.
@@ -157,6 +162,6 @@ def grade(answer, points, alternatives=None):
                        f"{len(missing)} not established.",
         "feedback": suggestions[0] if suggestions else "All three points covered. Try explaining when this approach would fail.",
         "generated_by": "llm", "grading_method": "local_nli", "reference_points": points,
-        "notice": "Local comparison with a Gemini reference. Core concept 4 points, reasoning 3, verification 3. "
+        "notice": "Compared with a model answer. Core concept 4 points, reasoning 3, verification 3. "
                   "Other valid approaches may receive less credit.",
     }

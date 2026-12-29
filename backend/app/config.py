@@ -47,6 +47,31 @@ def cors_origins() -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def production() -> bool:
+    """RECRUITO_ENV=production switches on the checks below and hides the API's own documentation pages."""
+    return os.getenv("RECRUITO_ENV", "").strip().lower() == "production"
+
+
+def production_problems() -> list[str]:
+    """Settings that are fine on a developer's computer but unsafe or broken on a public server."""
+    problems = []
+    if os.getenv("BYPASS_EMAIL_OTP", "").strip().lower() in ("1", "true", "yes", "on"):
+        problems.append("BYPASS_EMAIL_OTP must not be on: anyone could sign up with an email that is not theirs.")
+    if os.getenv("RATE_LIMIT_ENABLED", "true").strip().lower() in ("0", "false", "no", "off"):
+        problems.append("RATE_LIMIT_ENABLED must stay on: it slows down password guessing.")
+    if not os.getenv("EMAIL_ADDRESS", "").strip() or not os.getenv("EMAIL_PASSWORD", "").strip():
+        problems.append("EMAIL_ADDRESS and EMAIL_PASSWORD are needed: sign up and password reset send codes by email.")
+    for origin in cors_origins() if os.getenv("CORS_ORIGINS") else [""]:
+        if not origin.startswith("https://"):
+            problems.append("CORS_ORIGINS must be the website's https address, for example https://example.com.")
+            break
+    if ":postgres@" in os.getenv("DATABASE_URL", ""):
+        problems.append("DATABASE_URL uses the default database password. Choose a strong one.")
+    if os.getenv("ADMIN_PASSWORD", "") == "change-me-strong-password":
+        problems.append("ADMIN_PASSWORD is still the example value.")
+    return problems
+
+
 def _env_float(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or not raw.strip():

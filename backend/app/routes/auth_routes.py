@@ -20,7 +20,8 @@ from app.utils import hash_password, verify_password
 from app.models import RoleEnum, EmailOTP, PasswordResetToken
 from app.auth import get_current_user, RoleChecker
 from app.routes import account_security
-from app.config import load_env
+from app.services.hiring import teams
+from app.config import load_env, production
 from app.rate_limit import client_ip, check_rate_limit, reset_rate_limit
 
 # Load .env variables (anchored to the project root)
@@ -108,6 +109,11 @@ class ResetPasswordRequest(BaseModel):
 # Email Sending Functions
 # ----------------------------
 
+def _for_visitors(detail: str) -> str:
+    """The server log has the cause. Visitors of a public website cannot act on it."""
+    return "The email could not be sent. Please try again in a few minutes." if production() else detail
+
+
 def send_email(
     receiver_email: str,
     subject: str,
@@ -134,7 +140,7 @@ def send_email(
         logger.error(
             "Email send failed: EMAIL_ADDRESS or EMAIL_PASSWORD is not set in .env."
         )
-        raise HTTPException(status_code=500, detail=missing_config_detail)
+        raise HTTPException(status_code=500, detail=_for_visitors(missing_config_detail))
 
     msg = MIMEText(body)
     msg["Subject"] = subject
@@ -161,25 +167,25 @@ def send_email(
         )
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}SMTP authentication failed. Check EMAIL_PASSWORD (use a Gmail App Password, not your account password).",
+            detail=_for_visitors(f"{failure_prefix}SMTP authentication failed. Check EMAIL_PASSWORD (use a Gmail App Password, not your account password)."),
         )
     except smtplib.SMTPConnectError as exc:
         logger.error("SMTP connection to %s:%s failed: %s", SMTP_HOST, SMTP_PORT, exc)
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}could not connect to SMTP server.",
+            detail=_for_visitors(f"{failure_prefix}could not connect to SMTP server."),
         )
     except smtplib.SMTPException as exc:
         logger.error("SMTP delivery failed")
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}SMTP error.",
+            detail=_for_visitors(f"{failure_prefix}SMTP error."),
         )
     except OSError as exc:
         logger.error("Network error while sending email (check internet/firewall): %s", exc)
         raise HTTPException(
             status_code=500,
-            detail=f"{failure_prefix}network error.",
+            detail=_for_visitors(f"{failure_prefix}network error."),
         )
     finally:
         if server is not None:
@@ -631,7 +637,7 @@ def get_company_data(
     if current_user.role == models.RoleEnum.company:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == current_user.id)
+            .filter(teams.mine(db, current_user))
             .first()
         )
         if company is None:

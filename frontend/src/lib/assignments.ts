@@ -100,12 +100,12 @@ export function assignmentStatusBadgeClass(
   status: AssessmentAssignmentStatus
 ): string {
   if (status === "submitted") {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (status === "in_progress") {
-    return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400";
+    return "bg-warn-tint text-warn";
   }
-  return "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-400";
+  return "bg-brand-tint text-brand-ink";
 }
 
 export function listAssignments(

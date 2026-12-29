@@ -37,7 +37,9 @@ def check_browser(client, password, path, url, update, revoke, coding=None, live
     api = str(client.base_url).rstrip("/")
     assert api.startswith("http://127.0.0.1:") and urlsplit(api).port not in (8000,5173)
     dist = (Path(__file__).resolve().parents[2]/"frontend"/"dist").resolve()
-    assert (dist/"index.html").is_file(), "Build frontend first"
+    build = "Build the website for these tests first: set VITE_API_URL to http://127.0.0.1:8000, then npm run build"
+    assert (dist/"index.html").is_file(), build
+    assert any(b"http://127.0.0.1:8000" in f.read_bytes() for f in (dist/"assets").glob("*.js")), build
     exam = path.split("/")[2] if path else None
     errors = []
 
@@ -49,14 +51,14 @@ def check_browser(client, password, path, url, update, revoke, coding=None, live
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--no-proxy-server"])
         print("SIM launched Edge")
-        def login(uid):
+        def login(uid, company=False):
             ctx = browser.new_context(service_workers="block")
             ctx.route("**/*",serve)
             page = ctx.new_page()
             page.set_default_timeout(7000)
             page.on("pageerror",lambda err: errors.append(err.name))
             def response(r):
-                if r.status >= 500:
+                if r.status >= 500 and r.headers.get("x-simulated") != "1":      # A test may simulate a pending update.
                     print("SIM server failure",r.status,urlsplit(r.url).path)
                     errors.append(r.status)
             page.on("response",response)
@@ -64,7 +66,7 @@ def check_browser(client, password, path, url, update, revoke, coding=None, live
             page.locator('input[type=email]').fill(f"user{uid}@recruito.com")
             page.locator('input[type=password]').fill(password)
             page.locator('button[type=submit]').click()
-            page.wait_for_url(origin+("/company/dashboard" if uid < 3 else "/dashboard"))
+            page.wait_for_url(origin+("/company/dashboard" if uid < 3 or company else "/dashboard"))
             return page
 
         if live:

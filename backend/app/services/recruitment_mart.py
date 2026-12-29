@@ -40,7 +40,9 @@ def encode(value):
 
 def origin(engine, synthetic):
     u = engine.url
-    if u.get_backend_name() != "postgresql" or u.host not in ("localhost","127.0.0.1"):
+    # In the production setup the database is a neighbouring container. Its name must be allowed by hand.
+    allowed = {"localhost","127.0.0.1",*(h.strip() for h in os.getenv("RECRUITO_DATABASE_HOSTS","").split(",") if h.strip())}
+    if u.get_backend_name() != "postgresql" or u.host not in allowed:
         raise PermissionError("Expected a local PostgreSQL source")
     if synthetic:
         if u.database != "postgres" or u.username != "testonly" or os.getenv("ML_TEMP_PG") != "isolated":

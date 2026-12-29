@@ -1,4 +1,5 @@
 # pyrefly: ignore [missing-import]
+import re
 from datetime import datetime
 from functools import lru_cache
 from threading import BoundedSemaphore, Lock
@@ -82,6 +83,8 @@ def transcribe_audio(data: bytes) -> str:
             condition_on_previous_text=False, vad_parameters={"min_silence_duration_ms": 600},
         )
         text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()
+    # A recording that stops mid-word can end in a run of symbols such as "// // //".
+    text = re.sub(r"(?:(?:^|\s+)[^\w\s]+){3,}(?=\s|$)|(?:\s+[^\w\s]+)+$", "", text).strip()
     if not text:
         raise ValueError("No clear speech detected. Try speaking closer to the microphone.")
     return text

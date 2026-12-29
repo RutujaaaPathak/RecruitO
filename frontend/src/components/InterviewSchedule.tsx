@@ -3,10 +3,10 @@ import { api } from "../lib/api";
 
 const root = "/interview-scheduling";
 const days = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-const field = "block mt-1 w-full min-w-0 rounded-lg border border-slate-400/40 bg-white text-slate-900 p-2 dark:bg-slate-900 dark:text-white";
-const btn = "rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm px-4 py-2 disabled:opacity-50";
-const outline = "rounded-lg border border-indigo-400/60 px-3 py-2 text-sm disabled:opacity-50";
-const panel = "my-4 rounded-2xl border border-indigo-400/30 p-4 text-sm space-y-3";
+const field = "block mt-1 w-full min-w-0 rounded-lg border border-slate-400/40 bg-white text-slate-900 p-2 dark:bg-slate-900 dark:text-white rc:border-line-strong rc:bg-surface rc:text-ink";
+const btn = "rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm px-4 py-2 disabled:opacity-50 rc:bg-brand rc:hover:bg-brand-hover rc:text-on-brand";
+const outline = "rounded-lg border border-indigo-400/60 px-3 py-2 text-sm disabled:opacity-50 rc:border-brand/30";
+const panel = "my-4 rounded-2xl border border-indigo-400/30 p-4 text-sm space-y-3 rc:rounded-xl rc:border-line rc:bg-surface";
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const zones = (Intl as unknown as {supportedValuesOf?:(key:string)=>string[]}).supportedValuesOf?.("timeZone") ?? [];
 const message = (e:unknown) => e instanceof Error ? e.message : "Unable to update schedule";
@@ -32,13 +32,13 @@ export function Availability({company=false}:{company?:boolean}) {
   async function save(){
     setBusy(true);setNotice("");
     try {
-      const {id,...body}=cal;
-      const saved=await api.put<Calendar>(root+"/calendars",body);
+      const {label,zone,preference,windows,unavailable,version}=cal;
+      const saved=await api.put<Calendar>(root+"/calendars",{label,zone,preference,windows,unavailable,version});
       setAll(old=>[...old.filter(c=>c.id!==saved.id),saved]);
       setCal(saved);setNotice("Saved. Existing bookings keep their confirmed times.");
     } catch(e){setNotice(message(e))} finally{setBusy(false)}
   }
-  return <details className={panel}>
+  return <details className={panel+(company?"":" rc:my-0 rc:px-5 rc:shadow-panel")}>
     <summary className="cursor-pointer font-semibold">{company?"Interviewer calendars":"My availability"} · {all.length?"Saved":"Set working hours"}</summary>
     <p>Use local times. Add separate windows for split shifts. Remove all windows to pause new suggestions.</p>
     {company && <>
@@ -139,7 +139,7 @@ export function Planner({application,meeting,done}:{application:number;meeting?:
     {result && <>
       <p>{result.total} matching slots · {localZone}. Up to 30 points for shared free time, 40 for preferences and 30 for shorter waits.</p>
       <div className="max-h-64 overflow-auto space-y-2">
-        {result.slots.map(s=><label key={s.start} className="block rounded-lg border border-indigo-400/40 p-3 cursor-pointer">
+        {result.slots.map(s=><label key={s.start} className="block rounded-lg border border-indigo-400/40 p-3 cursor-pointer rc:border-brand/30">
           <input type="radio" disabled={busy} checked={choice===s.start} onChange={()=>setChoice(s.start)}/> {dateText(s.start)} – {new Date(s.end).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",timeZoneName:"short"})}
           <div className="text-xs mt-1">{s.score}/100 · Overlap {s.parts.overlap} · Preferences {s.parts.preferences} · Wait {s.parts.waiting}</div>
         </label>)}
@@ -179,7 +179,7 @@ export function ScheduleActions({meeting,refresh,candidate=false}:{meeting:Meeti
     <details onToggle={e=>{if(e.currentTarget.open)void history()}}>
       <summary className="cursor-pointer">Scheduling history</summary>
       {events.length===0 && <p>No recorded changes yet.</p>}
-      {events.map((v,i)=><div key={i} className="border-l border-indigo-400 pl-2 my-2">
+      {events.map((v,i)=><div key={i} className="border-l border-indigo-400 pl-2 my-2 rc:border-brand">
         {dateText(v.at)} · {v.action.split("_").join(" ")}
         {v.start && <p>{dateText(v.start)} · {v.duration} min</p>}
         {v.panel?.length ? <p>Panel IDs {v.panel.join(", ")}</p>:null}

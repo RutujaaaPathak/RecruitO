@@ -2,6 +2,7 @@ import {useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {assessmentFormToPayload,createAssessment,emptyAssessmentForm,SECTION_TYPES,SECTION_TYPE_LABELS,validateAssessmentForm,type AssessmentSectionType} from "../../lib/assessments";
 import AssessmentFormFields from "./AssessmentFormFields";
+import {button,field,label,panel} from "../../components/system/styles";
 
 export default function TestBuilder(){
  const navigate=useNavigate();
@@ -10,8 +11,7 @@ export default function TestBuilder(){
  const [error,setError]=useState("");
  const [busy,setBusy]=useState(false);
  const spoken=kind==="hr"||kind==="technical_interview";
- const field="block w-full rounded-xl border bg-white p-3 dark:bg-gray-800";
- return <form className="rounded-2xl border p-5 space-y-4 bg-white dark:bg-gray-900" onSubmit={async e=>{
+ return <form className={panel+" space-y-4 p-5"} onSubmit={async e=>{
    e.preventDefault();
    const data=new FormData(e.currentTarget);
    const invalid=validateAssessmentForm(form);
@@ -27,17 +27,17 @@ export default function TestBuilder(){
      setBusy(false);
    }
  }}>
- <h2 className="text-xl font-semibold">Configure assessment</h2>
+ <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Configure assessment</h2>
  <div className="grid sm:grid-cols-2 gap-4">
- <label>Assessment type<select className={field} value={kind} onChange={e=>setKind(e.target.value as AssessmentSectionType)}>
+ <label><span className={label}>Assessment type</span><select className={field} value={kind} onChange={e=>setKind(e.target.value as AssessmentSectionType)}>
  {SECTION_TYPES.map(t=><option key={t} value={t}>{t==="hr"?"HR Interview":t==="coding"?"Coding / DSA":SECTION_TYPE_LABELS[t]}</option>)}</select></label>
- <label>Job requirement or topic<input name="focus" className={field} required pattern=".*[^ ].*" maxLength={120}/></label>
- <label>Section target (%)<input name="target" className={field} type="number" required min={1} max={100} defaultValue={70}/></label>
- {spoken&&<label>Spoken questions<input name="count" className={field} type="number" required min={1} max={7} defaultValue={5}/></label>}
+ <label><span className={label}>Job requirement or topic</span><input name="focus" className={field} required pattern=".*[^ ].*" maxLength={120}/></label>
+ <label><span className={label}>Section target (%)</span><input name="target" className={field} type="number" required min={1} max={100} defaultValue={70}/></label>
+ {spoken&&<label><span className={label}>Spoken questions</span><input name="count" className={field} type="number" required min={1} max={7} defaultValue={5}/></label>}
  </div>
  <AssessmentFormFields form={form} onChange={setForm} draftOnly/>
- <p>{spoken?"Review generated questions before publishing. Local prompts are used if Gemini is unavailable.":kind==="coding"?"After saving, expand the coding section and choose Generate with AI to create problems and tests.":"Expand the section to add questions after saving."} Use Edit to publish, then assign candidates.</p>
- {error&&<p role="alert" className="text-red-500">{error}</p>}
- <button disabled={busy} className="rounded-xl bg-indigo-600 text-white px-5 py-3">{busy?"Preparing draft...":"Save draft"}</button>
+ <p className="text-sm text-soft">{spoken?"Review generated questions before publishing. If questions cannot be generated, standard ones are used.":kind==="coding"?"After saving, expand the coding section and choose Generate with AI to create problems and tests.":"Expand the section to add questions after saving."} Use Edit to publish, then assign candidates.</p>
+ {error&&<p role="alert" className="text-sm text-bad">{error}</p>}
+ <button disabled={busy} className={button.primary}>{busy?"Preparing draft...":"Save draft"}</button>
  </form>
 }

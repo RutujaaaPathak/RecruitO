@@ -5,6 +5,7 @@ from sqlalchemy import and_, func
 
 from app import models as m
 from app.services.assessment_snapshot import snapshot_sections
+from app.services.resume_terms import label
 from app.services.skill_verification import VERSION, claims, observe, skills, summarize
 
 LANGUAGES = {"python":"python","java":"java","cpp":"c++","c++":"c++"}
@@ -118,4 +119,4 @@ def report(db,user,document,job=None):
             employer(db,user.id,job.company_id,names,pool)
     today = datetime.now(timezone.utc).date()
     return dict(version=VERSION,as_of=today.isoformat(),scope="practice" if job is None else "company",
-                skills=[summarize(name,origins,pool[name],today) for name,origins in names.items()])
+                skills=[dict(summarize(name,origins,pool[name],today),label=label(name)) for name,origins in names.items()])

@@ -5,7 +5,7 @@ import {api} from "../../lib/api";
 import {Badge,LoadState,day,field,hours,inset,muted,panel,percent,useLoad,type Navigate} from "./learningShared";
 import {Measures,type Insights} from "./LearningOverview";
 
-const plot="text-indigo-600 dark:text-indigo-400 [&_.recharts-text]:fill-slate-600 dark:[&_.recharts-text]:fill-slate-300";
+const plot="text-brand-ink [&_.recharts-text]:fill-soft";
 const axis={fontSize:12,tickLine:false,axisLine:false} as const;
 const tip={contentStyle:{background:"var(--popover)",color:"var(--popover-foreground)",border:"1px solid var(--border)",borderRadius:12,fontSize:13},
   itemStyle:{color:"var(--popover-foreground)"},cursor:{fill:"var(--muted)",opacity:.5}};
@@ -19,7 +19,7 @@ function Chart({title,note,height=220,children}:{title:string;note:string;height
 export default function LearningAnalytics({path,go}:{path:string;go:Navigate}) {
   const {data,error,busy,reload}=useLoad(()=>api.get<Insights|null>(path+"/insights"),path);
   const [picked,pick]=useState("");
-  if(!data) return <section className={panel}><h2 className="text-xl font-semibold">Learning analytics</h2><LoadState error={error} loading={busy && "Loading analytics..."} retry={reload}/></section>;
+  if(!data) return <section className={panel}><h2 className="text-lg font-semibold">Learning analytics</h2><LoadState error={error} loading={busy && "Loading analytics..."} retry={reload}/></section>;
   const seen=data.concepts.filter(c=>c.answers).sort((a,b)=>a.probability-b.probability);
   const concept=seen.find(c=>c.concept===picked)??seen.find(c=>c.history.length>1)??seen[0];
   const skills=data.skills.filter(s=>s.probability!==null).map(s=>({name:s.skill,value:Math.round(s.probability!*100),assessed:`${s.assessed} of ${s.concepts}`}));
@@ -27,7 +27,7 @@ export default function LearningAnalytics({path,go}:{path:string;go:Navigate}) {
   const study=data.weeks.filter(w=>w.minutes>0);
   const {forecast:f,compliance:c,improvement:i}=data;
   return <div className="space-y-5">
-    <section className={panel+" space-y-3"}><h2 className="text-xl font-semibold">Learning analytics</h2><Measures data={data}/></section>
+    <section className={panel+" space-y-3"}><h2 className="text-lg font-semibold">Learning analytics</h2><Measures data={data}/></section>
     <div className="grid gap-5 md:grid-cols-3">
       <section className={panel+" space-y-1 text-sm"}><h3 className="font-semibold">Completion forecast</h3>
         <p>Schedule finishes {day(f.planned)}. Target {day(f.target)}.</p>
@@ -72,10 +72,10 @@ export default function LearningAnalytics({path,go}:{path:string;go:Navigate}) {
         {data.levels.map(l=><p key={l.level} className="text-sm">{l.level} · {l.correct} of {l.answers} correct · {l.accuracy}%</p>)}</section>
       <section className={panel+" space-y-3"}><h3 className="font-semibold">All assessed concepts</h3>
         <div className="overflow-x-auto"><table className="w-full min-w-[36rem] text-left text-sm"><thead><tr className={muted}>{["Concept","Status","Correct","Estimate","Change",""].map(h=><th key={h} className="py-2 pr-3">{h}</th>)}</tr></thead>
-          <tbody>{seen.map(s=><tr key={s.concept} className="border-t border-slate-200 dark:border-white/10"><td className="py-2 pr-3">{s.name}<br/><span className={muted}>{s.skill}</span></td>
+          <tbody>{seen.map(s=><tr key={s.concept} className="border-t border-line"><td className="py-2 pr-3">{s.name}<br/><span className={muted}>{s.skill}</span></td>
             <td className="pr-3"><Badge tone={s.status}>{s.status}</Badge>{s.recurring && <span className={muted}> Recurring misses</span>}</td><td className="pr-3">{s.correct} of {s.answers}</td><td className="pr-3">{percent(s.probability)}</td>
             <td className="pr-3">{s.change===null?"None yet":(s.change>=0?"+":"")+Math.round(s.change*100)+" points"}</td><td><Button size="sm" variant="outline" onClick={()=>go("practice",{topic:s.skill,concept:s.concept})}>Practise</Button></td></tr>)}</tbody></table></div></section>
     </>}
-    <p className={inset+" "+muted}>Estimates come from Bayesian Knowledge Tracing with {data.model.source==="heuristic"?"documented default parameters that were not fitted to real learners":"fitted parameters"} ({data.model.version}). They guide practice and are not a certificate of skill.</p>
+    <p className={inset+" "+muted}>Estimates are calculated from your graded answers with {data.model.source==="heuristic"?"general settings, which were not measured on real learners":"settings measured on real learners"}. They guide practice and are not a certificate of skill.</p>
   </div>;
 }

@@ -19,6 +19,7 @@ from typing import List, Optional, Tuple, Any
 from sqlalchemy import select
 
 from app.models import Resume, ResumeChunk, VECTOR_DIM
+from app.execution import cache
 from app.services import resume_chunker, semantic_matcher
 from app.services.resume_chunker import ResumeChunkData, chunk_resume_text
 from app.services.resume_parser import _normalize
@@ -51,6 +52,13 @@ def embed_texts(model: Any, texts: List[str]) -> Optional[List[List[float]]]:
     """Embed a list of texts; returns a (n, VECTOR_DIM) list or None on failure."""
     if model is None or not texts:
         return None
+    if len(texts) == 1:
+        # Searches repeat: pages, filters, tabs and alerts send the same words again.
+        return cache.store.get("embedding", semantic_matcher.DEFAULT_MODEL + "/1", texts[0], 3600, lambda: _embed(model, texts))
+    return _embed(model, texts)
+
+
+def _embed(model, texts):
     try:
         vectors = model.encode(texts)
         return [list(map(float, v)) for v in vectors]

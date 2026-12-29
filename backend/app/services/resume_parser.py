@@ -220,52 +220,17 @@ def _extract_docx(data: bytes) -> str:
 # Match score
 # ---------------------------------------------------------------------------
 
-def compute_match_score(resume_text: str, job_skills: list, job_description: str | None = None) -> int:
-    """Compute a transparent 0-100 rule-based ATS match score.
+def compute_match_score(resume_text: str, job_skills: list, job_description: str | None = None) -> int | None:
+    """The ATS score, 0-100: the weighted share of the job's skills that the resume names.
 
-    Scoring (fixed weights, fully explainable):
-      - Skill matches against the job's required-skill list carry 70% of the weight.
-      - Keyword matches against the full job description carry the remaining 30%.
-
-    Returns an integer 0-100; 0 when there is no resume text.
+    The formula, spellings and weights are in match_score. Returns 0 without resume text
+    and None when the job asks for no recognizable skill, because nothing was compared.
     """
+    from app.services import match_score
+
     if not resume_text or not resume_text.strip():
         return 0
-
-    resume_norm = _normalize(resume_text)
-    resume_skills = extract_skills_from_text(resume_text)
-
-    skills = list(job_skills or [])
-    skills_norm = [_normalize(s) for s in skills]
-    skills_norm = [s for s in skills_norm if s]
-
-    description_norm = _normalize(job_description or "")
-    description_tokens = [t for t in description_norm.split(" ") if len(t) >= 2]
-
-    # --- Skill component (70%) -------------------------------------------------
-    if skills_norm:
-        matched_skills = [s for s in skills_norm if _contains(resume_norm, s)]
-        skill_ratio = len(matched_skills) / len(skills_norm)
-    else:
-        # No explicit required skills: reward known skills found in the resume
-        # that also appear as keywords in the description, capped at 70%.
-        present = [s for s in resume_skills if _contains(resume_norm, s)]
-        in_desc = [
-            s for s in present
-            if _contains(description_norm, s) or any(_contains(s, t) for t in description_tokens)
-        ]
-        skill_ratio = min(len(in_desc) * 0.12, 1.0)
-    skill_component = skill_ratio * 70
-
-    # --- Keyword component (30%) ------------------------------------------------
-    if description_tokens:
-        matched_tokens = [t for t in description_tokens if _contains(resume_norm, t)]
-        keyword_component = (len(matched_tokens) / len(description_tokens)) * 30
-    else:
-        keyword_component = 0.0
-
-    score = skill_component + keyword_component
-    return max(0, min(100, int(round(score))))
+    return match_score.report(resume_text, job_skills, job_description)["score"]
 
 
 def _contains(norm_resume: str, skill: str):

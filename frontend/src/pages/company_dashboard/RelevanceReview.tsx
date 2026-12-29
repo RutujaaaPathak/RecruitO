@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { api } from "../../lib/api";
 import JobRanking from "./JobRanking";
+import { button, field, panel } from "../../components/system/styles";
 
 type Entry = {
   application_id: number; revision: number; evidence_hash: string;
@@ -71,31 +72,31 @@ export default function RelevanceReview({jobId}: {jobId: number}) {
     finally { setBusy(false); }
   }
   return <>
-    <section className="mx-auto my-6 max-w-6xl rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white">
+    <section className={panel + " p-5"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold">Job relevance review</h2>
-          <p className="mt-1 text-sm opacity-80">Review before ranking. Your labels support future training and never change hiring status.</p>
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Job relevance review</h2>
+          <p className="mt-1 text-sm text-soft">Review before ranking. Your labels support future training and never change hiring status.</p>
         </div>
         <div className="flex gap-3">
-          <button type="button" className="rounded-lg bg-indigo-600 px-4 py-2 text-white" disabled={busy} onClick={load}>
+          <button type="button" className={button.primary} disabled={busy} onClick={load}>
             {open ? "Refresh reviews" : "Review applicants"}</button>
-          {open && <button type="button" disabled={busy} onClick={() => { setOpen(false); setItems([]); }}>Close</button>}
+          {open && <button type="button" className={button.secondary} disabled={busy} onClick={() => { setOpen(false); setItems([]); }}>Close</button>}
         </div>
       </div>
       {open && <div className="mt-4 space-y-4 text-sm">
         <p>Only new applications with shared profiles appear. Use job requirements alone. Missing keywords do not establish a mismatch. Skip uncertain cases or anyone whose scores you have seen.</p>
         <p role="status">{busy ? "Working…" : message}</p>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert" className="text-bad">{error}</p>}
         {!busy && !error && !items.length && <p>No eligible applications for review.</p>}
         {current && <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <strong>{count} of {items.length} reviewed</strong>
-            <select aria-label="Choose review" className="max-w-full rounded-lg border p-2 dark:bg-slate-800" disabled={busy} value={index} onChange={e=>move(Number(e.target.value))}>
+            <select aria-label="Choose review" className={field + " sm:w-auto"} disabled={busy} value={index} onChange={e=>move(Number(e.target.value))}>
               {items.map((x,i)=><option key={x.application_id} value={i}>Applicant {i+1} · {reviewed(x) ? "Reviewed" : "Pending"}</option>)}
             </select>
           </div>
-          <div className="grid gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-2 dark:bg-slate-800">
+          <div className="grid gap-3 rounded-lg bg-sunken p-4 sm:grid-cols-2">
             {!current.has_document && <p>No application-time resume available.</p>}
             <p>Recorded skills · {current.skills.join(", ") || "None identified"}</p>
             <p>Required skills found · {current.matched.join(", ") || "None identified"}</p>
@@ -122,7 +123,7 @@ export default function RelevanceReview({jobId}: {jobId: number}) {
               I reviewed the evidence independently, without scores or hiring outcomes.
             </label>}
             <button type="button" onClick={save} disabled={!reason || (!!binary && !confirmed)}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-white disabled:opacity-50">Save review</button>
+              className={button.primary}>Save review</button>
           </fieldset>
         </>}
       </div>}

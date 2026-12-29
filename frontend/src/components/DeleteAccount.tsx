@@ -3,8 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuthStore } from "../store/AuthStore";
 
-const field = "block w-full mt-1 p-3 bg-transparent border border-slate-400/50 rounded-lg";
-const danger = "rounded-xl bg-red-700 px-4 py-3 text-white font-medium hover:bg-red-800 disabled:opacity-50";
+const field = "block w-full mt-1 p-3 bg-transparent border border-slate-400/50 rounded-lg rc:border-line-strong";
+const danger = "rounded-xl bg-red-700 px-4 py-3 text-white font-medium hover:bg-red-800 disabled:opacity-50 rc:rounded-lg rc:py-2 rc:text-sm";
 
 export default function DeleteAccount({enabled}: {enabled:boolean}) {
   const {email,role,logout} = useAuthStore();
@@ -37,8 +37,8 @@ export default function DeleteAccount({enabled}: {enabled:boolean}) {
     } finally {setBusy(false);}
   }
 
-  return <section aria-label="Account deletion" className="mt-6 space-y-4 rounded-2xl border border-red-500/40 p-5">
-    <h2 className="font-semibold text-xl">Delete account</h2>
+  return <section aria-label="Account deletion" className="mt-6 space-y-4 rounded-2xl border border-red-500/40 p-5 rc:rounded-xl rc:border-bad/25 rc:bg-surface">
+    <h2 className="font-semibold text-xl rc:text-[15px] rc:tracking-normal">Delete account</h2>
     <p className="text-sm break-words">This permanently closes {email}, signs you out everywhere and removes identifying details from your account profile. You cannot undo it.</p>
     <p className="text-sm">{company
       ? "Your company profile is anonymized. Open jobs and published assessments close. Existing applications, interviews and results remain on record."
@@ -52,7 +52,7 @@ export default function DeleteAccount({enabled}: {enabled:boolean}) {
           <label className="block">Type DELETE to confirm<input autoComplete="off" required value={confirmation} onChange={e=>setConfirmation(e.target.value)} className={field}/></label>
           {error && <p role="alert" className="font-medium">{error}</p>}
           <div className="flex flex-wrap gap-3">
-            <button type="button" className="rounded-xl border px-4 py-3" onClick={()=>{setOpen(false);setConfirmation("");setError("");}}>Cancel</button>
+            <button type="button" className="rounded-xl border px-4 py-3 rc:rounded-lg" onClick={()=>{setOpen(false);setConfirmation("");setError("");}}>Cancel</button>
             <button type="submit" disabled={busy || confirmation!=="DELETE"} className={danger}>{busy?"Deleting...":"Permanently delete account"}</button>
           </div>
         </fieldset>

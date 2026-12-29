@@ -1,0 +1,14 @@
+*
+!frontend
+!infra/production/Caddyfile
+frontend/node_modules
+frontend/dist
+frontend/x-dashboard_*.png
+frontend/x.txt
+frontend/**/.env*
+# Old pictures that no page uses. They would add 8 MB.
+frontend/public/image.png
+frontend/public/imageee.png
+frontend/public/vite.svg
+frontend/public/assets/logos
+frontend/public/assets/react.svg

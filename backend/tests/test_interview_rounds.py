@@ -187,6 +187,17 @@ def test_video_interview_flow(monkeypatch, kind):
     assert client.get(path).status_code == 403
 
 
+def test_hr_rejects_generated_tool_questions(monkeypatch):
+    monkeypatch.setattr(service, "_round_templates", lambda *args: ([
+        "Why are you interested in the [ROLE]?", "Which [SKILL] do you possess for this [ROLE]?",
+        "How does garbage collection work in Java?"], "synthetic"))
+    ctx = service.InterviewContext("Example", "", job_title="Backend Developer", profile_skills=["FastAPI"])
+    rows = [q for _, q in service.round_questions(ctx, "hr", 3)]
+    assert rows[0]["question_text"] == "Why are you interested in the Backend Developer position?"
+    assert [q["generated_by"] for q in rows] == ["llm", "fallback", "fallback"]
+    assert not any(name in str(rows) for name in ("FastAPI", "Java"))
+
+
 def test_hr_spoken_prompts_keep_local_context(monkeypatch):
     ctx = service.InterviewContext("Example", "", job_title="Designer", profile_skills=["Figma"])
     monkeypatch.setattr(service, "_round_templates", lambda *args: ([
@@ -196,7 +207,8 @@ def test_hr_spoken_prompts_keep_local_context(monkeypatch):
     ], "synthetic"))
     questions = service.round_questions(ctx, "hr", 3)
     assert "Designer" in questions[0][1]["question_text"]
-    assert "Figma" in questions[1][1]["question_text"]
+    # HR asks about the person. Tools belong to the technical interview.
+    assert not any("Figma" in item["question_text"] for _, item in questions)
     assert [item["generated_by"] for _, item in questions] == ["llm", "llm", "fallback"]
 
 
@@ -269,3 +281,45 @@ def test_voice_submission_guard_and_followup(monkeypatch, root, kind):
     assert all(value not in str(calls) for value in ["LocalStudent1", "LocalAtlas", "ExampleWorks", "example.org"])
     assert "cache" in calls[0]["transcript"]
     assert client.get(path).json()["answered"][0]["answer"] == spoken
+
+
+def test_each_interview_asks_its_own_kind(monkeypatch):
+    monkeypatch.setattr(service, "_round_templates", lambda *args: ([], "local"))
+    ctx = service.InterviewContext("Example", "", job_title="Backend Developer",
+                                   profile_skills=["Communication", "Python"], job_skills=["Django"])
+    hr = [q["question_text"] for _, q in service.round_questions(ctx, "hr", 8)]
+    technical = [q["question_text"] for _, q in service.round_questions(ctx, "technical", 8)]
+    assert not any(name in text for text in hr for name in ("Python", "Django"))
+    assert all("Python" in text or "Django" in text for text in technical)
+    assert not any("Communication" in text for text in technical)
+
+
+@pytest.mark.parametrize("kind,kept", [("technical", True), ("hr", False)])
+def test_hr_follow_up_stays_hr(monkeypatch, kind, kept):
+    monkeypatch.setattr(voice_interview, "_generate", lambda data: dict(
+        marks=[4, 2, 1] if kind == "technical" else [2, 2, 1, 2], strengths=["Example."],
+        improvements=["Measure it."], feedback="Add a result.", follow_up="How does garbage collection work in Python?"))
+    ctx = service.InterviewContext("Example", "", profile_skills=["Python"])
+    now, following = (m.MockInterviewQuestion(question_index=i, question_text="Tell me about your work?", evaluation={}) for i in (0, 1))
+    voice_interview.evaluate(ctx, now, ANSWER, ANSWER, kind, following)
+    assert ("garbage" in following.question_text) is kept
+
+
+def test_feedback_never_shows_placeholders(monkeypatch):
+    monkeypatch.setattr(voice_interview, "_generate", lambda data: dict(
+        marks=[2, 2, 1, 2], strengths=["Fits the [ROLE] position."], improvements=["Link [SKILL] to the [ROLE] position."],
+        feedback="Mention the [ROLE] position.", follow_up=""))
+    ctx = service.InterviewContext("Example", "", job_title="Backend Developer", profile_skills=["Python"])
+    question = m.MockInterviewQuestion(question_index=0, question_text="Tell me about yourself?", evaluation={})
+    result = voice_interview.evaluate(ctx, question, ANSWER, ANSWER, "hr", None)
+    assert result["weaknesses"] == ["Link Python to the Backend Developer position."]
+    assert "[ROLE]" not in str(result) and "[SKILL]" not in str(result)
+
+
+def test_report_names_best_and_weakest_answer():
+    pair = lambda q, s: dict(category="behavioral", question=q, answer="x", method=None, score=s,
+                             strengths=["Clear"], weaknesses=["Add a result"], missing_points=[])
+    ctx = service.InterviewContext("Example", "")
+    text = service.round_report(ctx, [pair("Teamwork?", 8), pair("Conflict?", 3)], "hr")["summary"]
+    assert '"Teamwork?" (8/10)' in text and '"Conflict?" (3/10)' in text
+    assert "nothing to assess" in service.round_report(ctx, [], "hr")["summary"]

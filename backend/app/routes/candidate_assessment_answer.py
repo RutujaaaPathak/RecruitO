@@ -3,7 +3,7 @@
 import logging
 import time
 from types import SimpleNamespace
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from app.services import voice_interview, mock_interview
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -21,7 +21,9 @@ from app.routes.candidate_assessment_start import (
 from app.services.assessment_snapshot import find_snapshot_question
 from app.services.code_executor import execute_code, validate_code
 from app.services.coding_tests import SUPPORTED_LANGUAGES, time_limit_seconds
-from app.services.notifications import create_notification
+from app.execution import jobs, requests, runtime
+from app.services import attempts
+from app.services.grading import verdict
 
 router = APIRouter(
     prefix="/me/assessments", tags=["candidate-assessment-answers"]
@@ -115,11 +117,19 @@ def _finalize_if_expired(
         return False
     # The atomic transition above can win exactly once, so the company-facing
     # auto-submit notification is created exactly once too (retries never
-    # duplicate it). Built and committed with the transition itself.
-    _notify_company_submission(db, assignment, auto=True)
+    # duplicate it). Built and committed with the transition itself, or later
+    # when the last accepted answer is graded.
+    _finish(db, assignment, deadline, auto=True)
     db.commit()
     db.refresh(assignment)
     return True
+
+
+def _finish(db, assignment, at, *, auto):
+    """The attempt is over. Tell the company now, or when no grading is open any more."""
+    if attempts.close(db, assignment=assignment.id, at=at, auto=auto,
+                      grace=runtime.state["mode"] != "off") if jobs.ready(db) else True:
+        _notify_company_submission(db, assignment, auto=auto)
 
 
 def _ensure_accepting_answers(assignment: models.AssessmentAssignment) -> None:
@@ -186,6 +196,7 @@ def _upsert_answer(
     assignment: models.AssessmentAssignment,
     question: models.AssessmentQuestion,
     data: dict,
+    began=None,
 ) -> models.AssessmentAnswer:
     """Write the latest answer for (assignment, question), creating or
     overwriting the single row. IntegrityError (a concurrent request winning
@@ -209,6 +220,12 @@ def _upsert_answer(
         db.commit()
         db.refresh(answer)
         return answer
+    if data.get("code") is not None and jobs.ready(db):
+        # A synchronous grade must not replace code that was accepted after it.
+        scope = _scope(assignment.id, question.id)
+        if began and jobs.newer(db, scope, began):
+            raise HTTPException(409, "A newer submission for this question was accepted.")
+        jobs.replace(db, scope)
     answer = (
         db.query(models.AssessmentAnswer)
         .filter(
@@ -248,6 +265,10 @@ def _upsert_answer(
     return answer
 
 
+def _scope(assignment_id, question_id):
+    return f"answer:{assignment_id}:{question_id}"
+
+
 def _answer_out(
     answer: models.AssessmentAnswer, question: models.AssessmentQuestion
 ) -> schemas.AssessmentAnswerOut:
@@ -261,6 +282,7 @@ def _answer_out(
         question_type=question.question_type,
         selected_option=answer.selected_option,
         language=answer.language,
+        graded=answer.status != "pending",
         created_at=answer.created_at,
         updated_at=answer.updated_at,
     )
@@ -280,6 +302,7 @@ def _submit_out(
         status=assignment.status,
         submitted_at=assignment.submitted_at,
         answered_count=answered,
+        grading_open=sum(attempts.counts(db, assignment=assignment.id)),
     )
 
 
@@ -300,28 +323,7 @@ def _notify_company_submission(
     assessment title and candidate name: never answers, hidden cases, code or
     scores.
     """
-    company = assignment.assessment.company
-    if company is None:
-        return
-    candidate_name = assignment.candidate.name if assignment.candidate else None
-    display = candidate_name or "A candidate"
-    if auto:
-        title = "Assessment Auto-submitted"
-        message = (
-            f"{display}'s attempt at '{assignment.assessment.title}' was "
-            "auto-submitted after the deadline."
-        )
-    else:
-        title = "Assessment Submitted"
-        message = f"{display} submitted '{assignment.assessment.title}'."
-    create_notification(
-        db,
-        company.user_id,
-        type=models.NotificationType.assessment,
-        title=title,
-        message=message,
-        link=f"/company/assessments/{assignment.assessment_id}",
-    )
+    attempts.notify_company(db, assignment, auto)
 
 
 # ---------------------------------------------------------------------------
@@ -396,6 +398,7 @@ def get_my_attempt(
         adaptive=adaptive_irt.progress(assignment),
         answers=answers,
         submitted_at=assignment.submitted_at,
+        work=requests.open_work(db, assignment=assignment.id),
     )
 
 
@@ -426,8 +429,10 @@ def _run_code(db, language, source, cases, limit, scope):
 
 @router.post("/{assessment_id}/samples")
 def run_samples(assessment_id: int, payload: schemas.AssessmentAnswerSaveIn,
-                current_user=Depends(candidate_only), db=Depends(get_db)):
+                current_user=Depends(candidate_only), db=Depends(get_db), request: Request = None):
     """Run only published examples. Never persist a verdict or return runner logs."""
+    if requests.wanted(request, db):
+        return _accept_code("assessment_sample", request, db, current_user, assessment_id, payload)
     assignment = _my_assignment(db, current_user, assessment_id)
     if _finalize_if_expired(db, assignment):
         raise HTTPException(409, "Assessment deadline has passed")
@@ -449,19 +454,78 @@ def run_samples(assessment_id: int, payload: schemas.AssessmentAnswerSaveIn,
     return {"examples": [case.status for case in result.test_results]}
 
 
+def _accept_code(kind, request, db, user, assessment_id, payload):
+    """Accept code for background work and answer at once.
+
+    An answer counts when its request had fully arrived before the deadline. How long it waits for a runner,
+    or in this server, is not held against the candidate. The last accepted answer of a question is scored.
+    """
+    requests.clean(payload.code or "")
+    assignment = _my_assignment(db, user, assessment_id, lock=True)
+    arrived = requests.received(request)
+    if assignment.status == models.AssessmentAssignmentStatusEnum.assigned:
+        raise HTTPException(400, "Assessment has not been started")
+    end = _deadline_at(_paper_settings(assignment), assignment.started_at)
+    if end is not None and attempts.naive(arrived) > end:
+        _finalize_if_expired(db, assignment)
+        raise HTTPException(409, "Assessment deadline has passed")
+    if assignment.status == models.AssessmentAssignmentStatusEnum.submitted:
+        # Another request closed the attempt at its deadline while this one, which came in time, was waiting.
+        over = attempts.closing(db, assignment=assignment.id, lock=True)
+        if kind != "assessment_answer" or not over or not over.auto or over.finalized:
+            raise HTTPException(409, "Assessment has already been submitted")
+    question = _owned_question(db, assignment, payload.question_id)
+    if question.question_type != models.AssessmentQuestionTypeEnum.coding:
+        raise HTTPException(400, "Code answers require a coding question")
+    supported = question.supported_languages or SUPPORTED_LANGUAGES
+    if payload.language not in supported:
+        raise HTTPException(400, f"Language must be one of {supported}")
+    try:
+        validate_code(payload.code, payload.language)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if kind == "assessment_sample":
+        if not question.sample_cases:
+            raise HTTPException(400, "No public examples for this question")
+        requests.interactive(request, db, user)
+    scope = _scope(assignment.id, question.id) if kind == "assessment_answer" else f"sample:{assignment.id}"
+    row, created = jobs.accept(db, kind, user.id, scope=scope, language=payload.language, code=payload.code,
+        key=requests.key(request), correlation=requests.number(), accepted=arrived, assignment=assignment.id,
+        question=question.id, company=assignment.assessment.company_id)
+    if kind == "assessment_sample":
+        db.commit()
+        return requests.reply(db, row)
+    answer = db.query(models.AssessmentAnswer).filter_by(assignment_id=assignment.id, question_id=question.id).first()
+    if created:
+        if answer is None:
+            answer = models.AssessmentAnswer(assignment_id=assignment.id, question_id=question.id)
+            db.add(answer)
+        for field in ("selected_option", "is_correct", "passed_cases", "total_cases", "score", "execution_time_ms", "error_message", "results"):
+            setattr(answer, field, None)
+        answer.language, answer.code, answer.status = payload.language, payload.code, "pending"
+        answer.updated_at = attempts.naive(arrived)
+    db.commit()
+    return requests.reply(db, row, answer=_answer_out(answer, question))
+
+
 @router.post("/{assessment_id}/answers", response_model=schemas.AssessmentAnswerOut)
 def save_assessment_answer(
     assessment_id: int,
     payload: schemas.AssessmentAnswerSaveIn,
     current_user: models.User = Depends(candidate_only),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Save (or overwrite) the candidate's latest answer to one question.
 
     MCQ/aptitude/technical: ``selected_option``. Coding: ``code`` +
     ``language``, evaluated server-side against the hidden cases via the shared
-    Docker sandbox. Adaptive choices are final once saved.
+    Docker sandbox. Adaptive choices are final once saved. With
+    ``Prefer: respond-async`` code is accepted with 202 and graded by a worker.
     """
+    if payload.code is not None and requests.wanted(request, db):
+        return _accept_code("assessment_answer", request, db, current_user, assessment_id, payload)
+    began = jobs.now()
     assignment = _my_assignment(db, current_user, assessment_id, lock=payload.selected_option is not None)
     if _finalize_if_expired(db, assignment):
         raise HTTPException(
@@ -518,12 +582,8 @@ def save_assessment_answer(
             raise HTTPException(status_code=400, detail=str(exc))
 
         cases = list(question.hidden_cases or [])
-        if not cases:
-            result = None
-            passed_cases, total_cases = 0, 0
-            compile_error = True
-            compile_detail = "This problem has no hidden test cases configured."
-        else:
+        result = None
+        if cases:
             result = _run_code(
                 db, payload.language,
                 payload.code,
@@ -533,41 +593,6 @@ def save_assessment_answer(
             )
             if getattr(result, "error", None) or (len(result.test_results) != len(cases) and not result.compile_error):
                 raise HTTPException(503, "Code runner unavailable. Retry saving before submitting.")
-            passed_cases = sum(1 for r in result.test_results if r.passed)
-            total_cases = len(result.test_results)
-            compile_error = result.compile_error
-            compile_detail = result.compile_stderr
-
-        if result is None or compile_error:
-            status_val = "error"
-            score = 0
-            error_message = (
-                compile_detail[:2000] or "Compilation failed"
-            )
-        else:
-            score = (
-                int(round((passed_cases / total_cases) * 100))
-                if total_cases
-                else 0
-            )
-            status_val = (
-                "passed" if total_cases and passed_cases == total_cases else "failed"
-            )
-            error_message = None
-
-        per_case = (
-            [
-                {
-                    "case_index": r.case_index,
-                    "passed": r.passed,
-                    "status": r.status,
-                    "time_ms": r.time_ms,
-                }
-                for r in result.test_results
-            ]
-            if result
-            else []
-        )
         answer = _upsert_answer(
             db,
             assignment,
@@ -575,17 +600,12 @@ def save_assessment_answer(
             {
                 "language": payload.language,
                 "code": payload.code,
-                "status": status_val,
-                "passed_cases": passed_cases,
-                "total_cases": total_cases,
-                "score": score,
-                "execution_time_ms": result.total_time_ms if result else None,
-                "error_message": error_message,
-                "results": per_case,
+                **verdict(result),
                 # Clear any previous MCQ fields.
                 "selected_option": None,
                 "is_correct": None,
             },
+            began,
         )
 
     return _answer_out(answer, question)
@@ -642,6 +662,8 @@ def candidate_feedback(assessment_id: int, current_user=Depends(candidate_only),
     assignment = _my_assignment(db, current_user, assessment_id)
     if assignment.status != models.AssessmentAssignmentStatusEnum.submitted:
         raise HTTPException(409, "Submit the assessment first")
+    if sum(attempts.counts(db, assignment=assignment.id)):
+        raise HTTPException(409, "Your last submissions are still being graded. Feedback follows when that is done.")
     answers = _answers_index(db, assessment_id, [assignment.id]).get(assignment.id, {})
     tips = {
         "aptitude": "Practice timed estimates and check units before choosing an option.",
@@ -738,8 +760,10 @@ def submit_assessment(
 
     # The atomic transition above can win exactly once, so the explicit-submit
     # notification is created exactly once too (re-submits / retries never
-    # duplicate it). Built and committed with the transition itself.
-    _notify_company_submission(db, assignment, auto=False)
+    # duplicate it). Built and committed with the transition itself, unless
+    # accepted code is still being graded.
+    db.refresh(assignment)
+    _finish(db, assignment, assignment.submitted_at, auto=False)
     db.commit()
     db.refresh(assignment)
     return _submit_out(db, assignment)

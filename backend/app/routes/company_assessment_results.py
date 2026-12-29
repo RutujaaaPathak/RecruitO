@@ -10,6 +10,7 @@ from app.routes.company_assessments import (
     _owned_assignment,
     company_scoped,
 )
+from app.services import attempts
 from app.services.assessment_snapshot import (
     snapshot_assessment,
     snapshot_sections,
@@ -55,7 +56,7 @@ def _correct(
         return None
     if question.question_type == models.AssessmentQuestionTypeEnum.mcq:
         return bool(answer.is_correct)
-    if question.question_type == "interview":
+    if question.question_type == "interview" or answer.status in ("pending", "void"):
         return None
     return (answer.status or "error") == "passed"
 
@@ -157,7 +158,7 @@ def _question_result(
 ) -> schemas.AssessmentQuestionResultOut:
     correct = _correct(question, answer)
     earned = _earned(question, answer)
-    maximum = _marks(question)
+    maximum = 0 if answer is not None and answer.status == "void" else _marks(question)
     coding = question.question_type == models.AssessmentQuestionTypeEnum.coding
     method = None
     if question.question_type == "interview" and answer and isinstance(answer.results, dict):
@@ -201,6 +202,8 @@ def _section_result(
         answer = answers.get(question.id)
         if answer is not None:
             answered += 1
+        if answer is not None and answer.status == "void":
+            continue  # Taken out of this candidate's result by an administrator.
         earned += _earned(question, answer)
         maximum += _marks(question)
     return schemas.AssessmentSectionResultOut(
@@ -243,6 +246,10 @@ def _result_out(
                 for question in questions
             )
 
+    ungraded = sum(a.status == "pending" for a in answers.values())
+    grading = "final"
+    if ungraded:
+        grading = "attention" if attempts.counts(db, assignment=assignment.id)[1] else "pending"
     candidate = assignment.candidate
     paper_assessment = snapshot_assessment(assignment.paper_snapshot) or assessment
     summary = None
@@ -268,7 +275,14 @@ def _result_out(
         summary = (f"Experimental adaptive assessment · {answered_questions} answered of "
                    f"{total_questions} delivered · {stop}. Raw marks cover delivered items only. "
                    "Difficulty varies across candidates. Review responses individually.")
+    if ungraded:
+        summary = (f"{ungraded} coding answer{'s are' if ungraded > 1 else ' is'} not graded yet. The score below is not final."
+                   if grading == "pending" else
+                   "Grading stopped because of a system fault, not because of the candidate's code. "
+                   "The score below is not final. An administrator has been told.")
     base = schemas.AssessmentResultOut(
+        grading=grading,
+        ungraded_questions=ungraded,
         evaluation_summary=summary,
         assignment_id=assignment.id,
         assessment_id=assessment.id,

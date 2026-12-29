@@ -91,9 +91,9 @@ def run(q,language,code,sample):
     except ValueError:
         raise HTTPException(422,"Check the program length and language") from None
     except Exception:
-        raise HTTPException(503,"Runner unavailable. Retry with Docker running.") from None
+        raise HTTPException(503,"The code runner is not available right now. Try again in a few minutes.") from None
     if result.error or (not result.compile_error and len(result.test_results)!=len(tests)):
-        raise HTTPException(503,"Runner unavailable. Retry with Docker running.")
+        raise HTTPException(503,"The code runner is not available right now. Try again in a few minutes.")
     if sample:
         return dict(error=result.compile_stderr[:1000] if result.compile_error else "",
                     cases=[dict(status=r.status,output=r.stdout[:500],error=r.stderr[:300]) for r in result.test_results])

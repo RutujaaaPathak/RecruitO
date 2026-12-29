@@ -1,24 +1,37 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Outlet } from "react-router-dom";
+import { Navigate, Routes, Route, Outlet, useLocation } from "react-router-dom";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 // Layouts and shared providers stay eager (needed on every dashboard view).
 import DashboardLayout from "./pages/user_dashboard/DashboardLayout";
 import AdminLayout from "./pages/admin_dashboard/AdminLayout";
 import { JobsProvider } from "./pages/company_dashboard/JobsContext";
+import { AccessProvider } from "./pages/company_dashboard/hiring/shared";
+const Discoverability = lazy(() => import("./pages/user_dashboard/hiring/Discoverability"));
+const CandidateInvitations = lazy(() => import("./pages/user_dashboard/hiring/Invitations"));
+const CandidateOffers = lazy(() => import("./pages/user_dashboard/hiring/Offers"));
+const DiscoverTalent = lazy(() => import("./pages/company_dashboard/hiring/Discover"));
+const TalentPools = lazy(() => import("./pages/company_dashboard/hiring/Pools"));
+const HiringPipeline = lazy(() => import("./pages/company_dashboard/hiring/Pipeline"));
+const MyReviews = lazy(() => import("./pages/company_dashboard/hiring/MyReviews"));
+const HiringTeam = lazy(() => import("./pages/company_dashboard/hiring/Team"));
+const CompanyOffers = lazy(() => import("./pages/company_dashboard/hiring/Offers"));
+const RecruiterAssistant = lazy(() => import("./pages/company_dashboard/hiring/Assistant"));
 
 const Landing = lazy(() => import("./pages/landing/Landing"));
 const SignIn = lazy(() => import("./pages/auth/SignIn"));
 const Signup = lazy(() => import("./pages/auth/Signup"));
+const ResetPassword = lazy(() => import("./pages/auth/ResetPassword"));
 
 const DashboardHome = lazy(() => import("./pages/user_dashboard/DashboardHome"));
 const CareerRoadmap = lazy(() => import("./pages/user_dashboard/CareerRoadmap"));
+const ResourcesPage = lazy(() => import("./pages/user_dashboard/resources/ResourcesPage"));
+const Projects = lazy(() => import("./pages/user_dashboard/projects/Projects"));
 const Profile = lazy(() => import("./pages/user_dashboard/Profile"));
 const Jobs = lazy(() => import("./pages/user_dashboard/Jobs"));
 const Internships = lazy(() => import("./pages/user_dashboard/Internships"));
 const Resume = lazy(() => import("./pages/user_dashboard/Resume"));
 const AIChatbot = lazy(() => import("./pages/user_dashboard/AIChatbot"));
-const MockInterview = lazy(() => import("./pages/user_dashboard/MockInterview"));
 const MCQAssessment = lazy(() => import("./pages/user_dashboard/MCQAssessment"));
 const CodingTest = lazy(() => import("./pages/user_dashboard/CodingTest"));
 const AptitudeTest = lazy(() => import("./pages/user_dashboard/AptitudeTest"));
@@ -51,6 +64,7 @@ const ManageJobs = lazy(() => import("./pages/admin_dashboard/ManageJobs"));
 const AdminApplications = lazy(() => import("./pages/admin_dashboard/Applications"));
 const AdminInterviews = lazy(() => import("./pages/admin_dashboard/AdminInterviews"));
 const DataPlatform = lazy(() => import("./pages/admin_dashboard/DataPlatform"));
+const SystemHealth = lazy(() => import("./pages/admin_dashboard/SystemHealth"));
 const MLMonitoring = lazy(() => import("./pages/admin_dashboard/MLMonitoring"));
 const AIInsights = lazy(() => import("./pages/admin_dashboard/AIInsights"));
 const Reports = lazy(() => import("./pages/admin_dashboard/Reports"));
@@ -60,10 +74,17 @@ const AdminSettings = lazy(() => import("./pages/admin_dashboard/AdminSettings")
 // A wrapper to inject JobsProvider context for all company routes
 function CompanyRoutesWrapper() {
   return (
-    <JobsProvider>
-      <Outlet />
-    </JobsProvider>
+    <AccessProvider>
+      <JobsProvider>
+        <Outlet />
+      </JobsProvider>
+    </AccessProvider>
   );
+}
+
+/** The former audio-only interviews are part of the video interviews now. */
+function OldInterviewLink() {
+  return <Navigate to={"/dashboard/video-interview" + useLocation().search} replace />;
 }
 
 function PageLoader() {
@@ -82,6 +103,7 @@ function App() {
         <Route path="/" element={<Landing />} />
         <Route path="/signin" element={<SignIn />} />
         <Route path="/signup" element={<Signup />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
 
         {/* User Dashboard Protected */}
         <Route element={<ProtectedRoute allowedRoles={["user"]} />}>
@@ -89,12 +111,14 @@ function App() {
             <Route index element={<DashboardHome />} />
             <Route path="profile" element={<Profile />} />
             <Route path="career-roadmap" element={<CareerRoadmap />} />
+            <Route path="learning-resources" element={<ResourcesPage />} />
+            <Route path="projects" element={<Projects />} />
             <Route path="jobs" element={<Jobs />} />
             <Route path="internships" element={<Internships />} />
             <Route path="applications" element={<UserApplications />} />
             <Route path="resume" element={<Resume />} />
             <Route path="chatbot" element={<AIChatbot />} />
-            <Route path="mock-interview" element={<MockInterview />} />
+            <Route path="mock-interview" element={<OldInterviewLink />} />
             <Route path="mcq-assessment" element={<MCQAssessment />} />
             <Route path="coding-test" element={<CodingTest />} />
             <Route path="aptitude-test" element={<AptitudeTest />} />
@@ -107,6 +131,9 @@ function App() {
             <Route path="company-assessments" element={<CompanyAssessments />} />
             <Route path="settings" element={<Settings />} />
             <Route path="interview" element={<Interviews />} />
+            <Route path="discoverability" element={<Discoverability />} />
+            <Route path="invitations" element={<CandidateInvitations />} />
+            <Route path="offers" element={<CandidateOffers />} />
           </Route>
         </Route>
 
@@ -122,6 +149,13 @@ function App() {
             <Route path="/company/job-postings" element={<JobPostings />} />
             <Route path="/company/job-postings/:id" element={<JobDetail />} />
             <Route path="/company/interview" element={<CompanyInterviews />} />
+            <Route path="/company/talent" element={<DiscoverTalent />} />
+            <Route path="/company/pools" element={<TalentPools />} />
+            <Route path="/company/pipeline" element={<HiringPipeline />} />
+            <Route path="/company/my-reviews" element={<MyReviews />} />
+            <Route path="/company/team" element={<HiringTeam />} />
+            <Route path="/company/offers" element={<CompanyOffers />} />
+            <Route path="/company/assistant" element={<RecruiterAssistant />} />
             <Route path="/company/assessments" element={<Assessments />} />
             <Route
               path="/company/assessments/:id"
@@ -142,6 +176,7 @@ function App() {
             <Route path="assessments" element={<AdminAssessments />} />
             <Route path="interviews" element={<AdminInterviews />} />
             <Route path="data-platform" element={<DataPlatform />} />
+            <Route path="system-health" element={<SystemHealth />} />
             <Route path="ml-monitoring" element={<MLMonitoring />} />
             <Route path="ai-insights" element={<AIInsights />} />
             <Route path="reports" element={<Reports />} />

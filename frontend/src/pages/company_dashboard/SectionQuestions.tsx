@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
+  ArrowDown,
+  ArrowUp,
   Eye,
   Pencil,
   Plus,
@@ -47,29 +47,20 @@ import {
   questionValidationBadgeClass,
   validationNotesMessage,
 } from "./questionStatus";
+import { Notice } from "../../components/system";
+import { ConfirmDelete, Modal } from "../../components/system/Modal";
+import { badge, button, field, label, number } from "../../components/system/styles";
 
 interface SectionQuestionsProps {
   assessmentId: number;
   section: AssessmentSection;
 }
 
-const boxClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const boxClass = field;
 
-const labelClass =
-  "block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1";
+const labelClass = label;
 
-const iconButtonClass = `
-  p-2 rounded-lg transition
-  text-gray-500 hover:text-gray-900 hover:bg-gray-100
-  dark:text-gray-400 dark:hover:text-white dark:hover:bg-gray-800
-  disabled:opacity-40 disabled:cursor-not-allowed
-`;
+const iconButtonClass = button.icon;
 
 type ReviewFilter = "all" | AssessmentQuestionReviewStatus;
 
@@ -107,40 +98,40 @@ function TestCaseEditor({ label, hint, cases, onChange }: TestCaseEditorProps) {
   return (
     <div>
       <div className="flex items-center justify-between mb-1">
-        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+        <label className="text-sm font-medium text-ink">
           {label}
         </label>
         <button
           onClick={addCase}
-          className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+          className={button.text}
         >
           + Add case
         </button>
       </div>
 
       {hint && (
-        <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">{hint}</p>
+        <p className="text-xs text-soft mb-2">{hint}</p>
       )}
 
       <div className="space-y-2">
         {cases.length === 0 ? (
-          <p className="text-xs text-gray-500 dark:text-gray-400">
+          <p className="text-xs text-soft">
             No test cases yet.
           </p>
         ) : (
           cases.map((c, i) => (
             <div
               key={i}
-              className="space-y-2 rounded-xl border border-gray-200 dark:border-gray-700 p-3 bg-white dark:bg-gray-800"
+              className="space-y-2 rounded-lg border border-line p-3 bg-surface"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                <span className="text-xs font-medium text-soft">
                   Case {i + 1}
                 </span>
                 <button
                   onClick={() => removeCase(i)}
                   aria-label={`Remove ${label} case ${i + 1}`}
-                  className="text-gray-400 hover:text-red-500 transition"
+                  className="text-faint hover:text-bad transition"
                 >
                   <X size={14} />
                 </button>
@@ -494,7 +485,7 @@ export default function SectionQuestions({
 
   if (!qType) {
     return (
-      <div className="rounded-xl border border-dashed border-gray-300 dark:border-gray-700 p-4 text-sm text-gray-500 dark:text-gray-400">
+      <div className="rounded-lg border border-dashed border-line-strong p-4 text-sm text-soft">
         Question bank entries are not supported for{" "}
         {SECTION_TYPE_LABELS[section.section_type]} sections yet. This section
         type is handled separately and will be configured later.
@@ -507,17 +498,17 @@ export default function SectionQuestions({
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
         <div>
-          <p className="text-sm font-semibold text-gray-900 dark:text-white">
+          <p className="text-sm font-semibold text-ink">
             Question Bank
             {!loading && !error && questions.length > 0 && (
-              <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">
+              <span className="ml-2 text-xs font-normal text-soft">
                 {questions.length}{" "}
                 {questions.length === 1 ? "question" : "questions"}
               </span>
             )}
           </p>
           {reviewFilter !== "all" && !loading && !error && (
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            <p className="text-xs text-soft mt-1">
               Showing {QUESTION_REVIEW_STATUS_LABELS[reviewFilter].toLowerCase()}{" "}
               questions only.
             </p>
@@ -529,12 +520,7 @@ export default function SectionQuestions({
             value={reviewFilter}
             onChange={(e) => setReviewFilter(e.target.value as ReviewFilter)}
             aria-label="Filter questions by review status"
-            className="
-              px-3 py-2 rounded-lg text-xs font-medium
-              border border-gray-300 dark:border-gray-700
-              bg-white text-gray-700 dark:bg-gray-800 dark:text-gray-300
-              outline-none focus:ring-2 focus:ring-indigo-500
-            "
+            className="px-3 py-2 rounded-lg text-xs font-medium border border-line-strong bg-surface text-ink rc-focus"
           >
             {REVIEW_FILTERS.map((filter) => (
               <option key={filter.value} value={filter.value}>
@@ -547,7 +533,7 @@ export default function SectionQuestions({
             <button
               onClick={() => setShowAiModal(true)}
               disabled={busy}
-              className="flex items-center gap-1.5 border border-indigo-500/40 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 px-3 py-2 rounded-lg text-sm font-medium transition disabled:opacity-60"
+              className={button.secondary}
             >
               <Sparkles size={14} />
               Generate with AI
@@ -557,7 +543,7 @@ export default function SectionQuestions({
           <button
             onClick={openAdd}
             disabled={busy}
-            className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg text-sm font-medium transition disabled:opacity-60"
+            className={button.primary}
           >
             <Plus size={14} />
             Add Question
@@ -566,31 +552,21 @@ export default function SectionQuestions({
       </div>
 
       {successMessage && (
-        <div className="mb-4 flex items-center justify-between p-3 rounded-xl text-xs bg-green-500/10 border border-green-500/20 text-green-600 dark:text-green-400">
-          <span>{successMessage}</span>
-          <button
-            onClick={() => setSuccessMessage(null)}
-            aria-label="Dismiss message"
-          >
-            <X size={14} />
-          </button>
-        </div>
+        <Notice tone="good" onDismiss={() => setSuccessMessage(null)} dismissLabel="Dismiss message" className="mb-4">{successMessage}</Notice>
       )}
 
       {error && (
-        <div className="mb-4 p-3 rounded-xl text-xs bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400">
-          {error}
-        </div>
+        <Notice tone="bad">{error}</Notice>
       )}
 
       {loading && (
-        <p className="text-sm text-gray-500 dark:text-gray-400">
+        <p className="text-sm text-soft">
           Loading questions...
         </p>
       )}
 
       {!loading && !error && questions.length === 0 && (
-        <div className="text-sm text-gray-500 dark:text-gray-400">
+        <div className="text-sm text-soft">
           <p>
             {reviewFilter === "all"
               ? "No questions in this section yet. Add your first question."
@@ -601,7 +577,7 @@ export default function SectionQuestions({
           {reviewFilter !== "all" && (
             <button
               onClick={() => setReviewFilter("all")}
-              className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+              className={button.text + " mt-2"}
             >
               Clear review filter
             </button>
@@ -611,20 +587,20 @@ export default function SectionQuestions({
 
       {!loading && !error && questions.length > 0 && (
         <>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50 px-3 py-2">
-            <label className="flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-sunken px-3 py-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-ink">
               <input
                 type="checkbox"
                 checked={allVisibleSelected}
                 onChange={toggleAllVisible}
                 disabled={batchBusy}
-                className="accent-indigo-600 h-4 w-4"
+                className="accent-brand h-4 w-4"
               />
               Select all ({questions.length})
             </label>
 
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-gray-500 dark:text-gray-400">
+              <span className="text-xs text-soft">
                 {selectedIds.size} selected
               </span>
               <button
@@ -639,7 +615,7 @@ export default function SectionQuestions({
                     ? "Invalid questions cannot be approved"
                     : undefined
                 }
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-green-500/40 text-green-700 dark:text-green-400 hover:bg-green-500/10 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                className={button.small}
               >
                 <Check size={13} />
                 Approve selected
@@ -647,7 +623,7 @@ export default function SectionQuestions({
               <button
                 onClick={() => void handleBatchReview("rejected")}
                 disabled={selectedIds.size === 0 || batchBusy}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                className={button.small}
               >
                 <X size={13} />
                 Reject selected
@@ -656,7 +632,7 @@ export default function SectionQuestions({
           </div>
 
           {invalidSelectedCount > 0 && (
-            <p className="mb-3 text-xs text-red-600 dark:text-red-400">
+            <p className="mb-3 text-xs text-bad">
               {invalidSelectedCount} selected{" "}
               {invalidSelectedCount === 1 ? "question is" : "questions are"} not
               valid and cannot be approved.
@@ -664,7 +640,7 @@ export default function SectionQuestions({
           )}
 
           {reviewFilter !== "all" && (
-            <p className="mb-3 text-xs text-gray-500 dark:text-gray-400">
+            <p className="mb-3 text-xs text-soft">
               Reordering is disabled while a review filter is active.
             </p>
           )}
@@ -680,7 +656,7 @@ export default function SectionQuestions({
               return (
                 <div
                   key={question.id}
-                  className="flex items-start gap-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 py-3"
+                  className="flex flex-wrap items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3 sm:flex-nowrap"
                 >
                   <input
                     type="checkbox"
@@ -688,27 +664,23 @@ export default function SectionQuestions({
                     onChange={() => toggleSelected(question.id)}
                     disabled={batchBusy}
                     aria-label={`Select question ${question.question_order}`}
-                    className="mt-1 accent-indigo-600 h-4 w-4 shrink-0"
+                    className="mt-1 accent-brand h-4 w-4 shrink-0"
                   />
 
                   <span
-                    className="
-                      w-7 h-7 shrink-0 rounded-full
-                      bg-indigo-600/10 text-indigo-600 dark:text-indigo-400
-                      flex items-center justify-center text-xs font-semibold
-                    "
+                    className={number}
                   >
                     {question.question_order}
                   </span>
 
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-900 dark:text-white line-clamp-2">
+                  <div className="min-w-40 flex-1">
+                    <p className="text-sm font-medium text-ink line-clamp-2">
                       {question.question_text}
                     </p>
 
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${questionReviewBadgeClass(
+                        className={`${badge} ${questionReviewBadgeClass(
                           question.review_status
                         )}`}
                       >
@@ -717,7 +689,7 @@ export default function SectionQuestions({
 
                       {question.validation_status !== "valid" && (
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${questionValidationBadgeClass(
+                          className={`${badge} ${questionValidationBadgeClass(
                             question.validation_status
                           )}`}
                         >
@@ -730,12 +702,12 @@ export default function SectionQuestions({
                       )}
 
                       {question.source === "ai" && (
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-400">
+                        <span className={badge + " bg-brand-tint text-brand-ink"}>
                           AI
                         </span>
                       )}
 
-                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                      <span className="text-xs text-soft">
                         {question.question_type === "mcq"
                           ? `${question.options?.length ?? 0} options`
                           : "Coding"}
@@ -745,7 +717,7 @@ export default function SectionQuestions({
                     </div>
 
                     {validationMessage && (
-                      <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                      <p className="mt-1 text-xs text-bad">
                         {validationMessage}
                       </p>
                     )}
@@ -775,7 +747,7 @@ export default function SectionQuestions({
                             ? "Approve question"
                             : "Only valid questions can be approved"
                         }
-                        className={`${iconButtonClass} disabled:text-green-600/40`}
+                        className={`${iconButtonClass} disabled:text-good`}
                       >
                         <Check size={16} />
                       </button>
@@ -787,7 +759,7 @@ export default function SectionQuestions({
                         disabled={reviewBusy}
                         aria-label="Reject question"
                         title="Reject question"
-                        className={`${iconButtonClass} disabled:text-red-600/40`}
+                        className={`${iconButtonClass} disabled:text-bad`}
                       >
                         <X size={16} />
                       </button>
@@ -804,7 +776,7 @@ export default function SectionQuestions({
                       }
                       className={iconButtonClass}
                     >
-                      <ChevronUp size={16} />
+                      <ArrowUp size={16} />
                     </button>
 
                     <button
@@ -822,7 +794,7 @@ export default function SectionQuestions({
                       }
                       className={iconButtonClass}
                     >
-                      <ChevronDown size={16} />
+                      <ArrowDown size={16} />
                     </button>
 
                     <button
@@ -852,27 +824,9 @@ export default function SectionQuestions({
 
       {/* Add / Edit Question Modal */}
       {modal && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="
-            bg-white dark:bg-gray-900
-            w-full max-h-[90vh] overflow-y-auto
-            rounded-2xl p-6
-            border border-gray-200 dark:border-gray-800
-            shadow-xl space-y-4
-          "
-            style={{ maxWidth: qType === "coding" ? "48rem" : "40rem" }}
-          >
-            <div className="flex justify-between items-center">
-              <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                {modal.mode === "add" ? "Add Question" : "Edit Question"}
-              </h3>
-              <button onClick={() => setModal(null)} aria-label="Close dialog">
-                <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-              </button>
-            </div>
-
+        <Modal title={modal.mode === "add" ? "Add Question" : "Edit Question"} size={qType === "coding" ? "xl" : "lg"} busy={submitting} onClose={() => setModal(null)}>
             {modal.question?.source === "ai" && (
-              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/10 p-3 text-xs text-indigo-700 dark:text-indigo-300">
+              <div className="rounded-lg border border-transparent bg-brand-tint p-3 text-xs text-brand-ink">
                 Saving edits re-validates this generated question and returns it
                 to draft for review.
               </div>
@@ -920,7 +874,7 @@ export default function SectionQuestions({
                             setMcqForm({ ...mcqForm, correctIndex: i })
                           }
                           aria-label={`Select option ${i + 1} as the correct answer`}
-                          className="accent-indigo-600 h-4 w-4 shrink-0"
+                          className="accent-brand h-4 w-4 shrink-0"
                         />
                         <input
                           type="text"
@@ -930,7 +884,7 @@ export default function SectionQuestions({
                           className={boxClass}
                         />
                         {mcqForm.correctIndex === i && (
-                          <span className="shrink-0 text-xs font-medium text-green-600 dark:text-green-400">
+                          <span className="shrink-0 text-xs font-medium text-good">
                             Correct
                           </span>
                         )}
@@ -938,7 +892,7 @@ export default function SectionQuestions({
                           onClick={() => removeOption(i)}
                           disabled={mcqForm.options.length <= 2}
                           aria-label={`Remove option ${i + 1}`}
-                          className="shrink-0 text-gray-400 hover:text-red-500 transition disabled:opacity-40"
+                          className="shrink-0 text-faint hover:text-bad transition disabled:opacity-40"
                         >
                           <X size={16} />
                         </button>
@@ -947,7 +901,7 @@ export default function SectionQuestions({
                   </div>
                   <button
                     onClick={addOption}
-                    className="mt-2 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                    className={button.text + " mt-2"}
                   >
                     + Add option
                   </button>
@@ -1099,19 +1053,13 @@ export default function SectionQuestions({
                       {SUPPORTED_CODING_LANGUAGES.map((lang) => (
                         <label
                           key={lang}
-                          className="
-                            flex items-center gap-2 px-3 py-2 rounded-lg text-sm
-                            border border-gray-300 dark:border-gray-700
-                            bg-white text-gray-700
-                            dark:bg-gray-800 dark:text-gray-300
-                            cursor-pointer select-none
-                          "
+                          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm border border-line-strong bg-surface text-ink cursor-pointer select-none"
                         >
                           <input
                             type="checkbox"
                             checked={codingForm.supported_languages.includes(lang)}
                             onChange={() => toggleLanguage(lang)}
-                            className="accent-indigo-600"
+                            className="accent-brand"
                           />
                           {lang}
                         </label>
@@ -1189,7 +1137,7 @@ export default function SectionQuestions({
             <button
               onClick={handleSubmit}
               disabled={submitting}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-medium transition disabled:opacity-60"
+              className={button.primary + " w-full"}
             >
               {submitting
                 ? "Saving..."
@@ -1199,12 +1147,11 @@ export default function SectionQuestions({
             </button>
 
             {formError && (
-              <p className="text-sm text-red-600 dark:text-red-400 text-center">
+              <p className="text-sm text-bad text-center">
                 {formError}
               </p>
             )}
-          </div>
-        </div>
+        </Modal>
       )}
 
       {showAiModal && (
@@ -1226,44 +1173,9 @@ export default function SectionQuestions({
 
       {/* Delete Question Modal */}
       {questionToDelete && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="
-            bg-white dark:bg-gray-900
-            border border-gray-200 dark:border-gray-800
-            p-6 rounded-2xl w-full max-w-sm shadow-xl
-          ">
-            <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-              Delete Question?
-            </h3>
-
-            <p className="text-gray-600 dark:text-gray-400 text-sm mt-2">
-              This will permanently delete this question from the section.
-              This action cannot be undone.
-            </p>
-
-            <div className="flex justify-end gap-3 mt-6">
-              <button
-                onClick={() => setQuestionToDelete(null)}
-                className="
-                  px-4 py-2 rounded-lg
-                  bg-gray-100 text-gray-700
-                  hover:bg-gray-200
-                  dark:bg-gray-800 dark:text-gray-300
-                "
-              >
-                Cancel
-              </button>
-
-              <button
-                onClick={handleDelete}
-                disabled={busy}
-                className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
-              >
-                {busy ? "Deleting..." : "Confirm Delete"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDelete title="Delete Question?" confirm="Confirm Delete" working="Deleting..." busy={busy} onClose={() => setQuestionToDelete(null)} onConfirm={() => void handleDelete()}>
+              <p>This will permanently delete this question from the section. This action cannot be undone.</p>
+            </ConfirmDelete>
       )}
     </div>
   );

@@ -45,10 +45,10 @@ function Player({initial,close,resources}:{initial:Session;close:()=>void;resour
   const valid=q?.options?value!=="":/^-?\d{1,9}$/.test(value.trim());
   return <section className={panel+" space-y-4"}>
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{session.skill} {session.purpose==="revision"?"revision":"adaptive practice"}</h2>
+      <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold outline-none">{session.skill} {session.purpose==="revision"?"revision":"adaptive practice"}</h2>
       {!session.finished && <span className={muted} role="timer">{Math.floor(left/60)}:{String(left%60).padStart(2,"0")} left</span>}
     </div>
-    {error && <div role="alert" className="rounded-lg border border-red-400 p-3 text-sm">{error} <Button size="sm" variant="outline" onClick={()=>send(()=>api.get<Session>(url))}>Refresh session</Button></div>}
+    {error && <div role="alert" className="rounded-lg border border-bad/50 p-3 text-sm">{error} <Button size="sm" variant="outline" onClick={()=>send(()=>api.get<Session>(url))}>Refresh session</Button></div>}
     {last && !session.finished && <div role="status" className={inset+" space-y-1 text-sm"}>
       <p className="font-semibold">{last.correct?"Correct":"Incorrect"} · {last.concept}</p>
       {!last.correct && <p>Your answer · {last.given}. Expected · {last.expected}</p>}<p className={muted}>{last.explanation}</p>
@@ -74,7 +74,7 @@ function Player({initial,close,resources}:{initial:Session;close:()=>void;resour
       {!!session.report?.concepts.length && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <caption className="sr-only">Knowledge estimate by concept</caption>
         <thead><tr className={muted}><th className="py-2 pr-3">Concept</th><th className="pr-3">Correct</th><th className="pr-3">Estimate before</th><th className="pr-3">After</th><th/></tr></thead>
-        <tbody>{session.report.concepts.map(c=><tr key={c.concept} className="border-t border-slate-200 dark:border-white/10">
+        <tbody>{session.report.concepts.map(c=><tr key={c.concept} className="border-t border-line">
           <td className="py-2 pr-3">{c.name}</td><td className="pr-3">{c.correct} of {c.answers}</td><td className="pr-3">{percent(c.before)}</td><td className="pr-3 font-semibold">{percent(c.after)}</td>
           <td><Button size="sm" variant="outline" onClick={()=>resources({topic:session.skill,concept:c.concept})}>Resources</Button></td>
         </tr>)}</tbody></table></div>}
@@ -117,7 +117,7 @@ export function AdaptivePractice({path,topics,request,clear,resources}:{
   },[request]);
   if(session) return <Player key={session.id} initial={session} resources={resources} close={()=>{setSession(undefined);void reload()}}/>;
   return <section className={panel+" space-y-4"}>
-    <h2 className="text-xl font-semibold">Adaptive practice</h2>
+    <h2 className="text-lg font-semibold">Adaptive practice</h2>
     <p className={muted}>Each answer updates your knowledge estimate and the next question. Two correct answers in a row raise the difficulty and two misses lower it. The fixed quizzes in My Roadmap still work as before.</p>
     <LoadState error={error} loading={opening?"Preparing questions...":!data && loading && "Loading practice..."} retry={reload}/>
     {data && <>

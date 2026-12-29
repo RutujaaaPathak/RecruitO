@@ -9,6 +9,7 @@ from app.deps import get_db, require_company_approved
 from app.routes.account_settings import interview_policy
 from app.routes.interviews import _enrich
 from app.services import scheduling as s
+from app.services.hiring import rounds, teams
 from app.services.notifications import create_notification
 
 router = APIRouter(prefix="/interview-scheduling", tags=["interviews"])
@@ -17,7 +18,7 @@ company = RoleChecker(["company"])
 
 
 def employer(db, user):
-    c = db.query(m.Company).filter_by(user_id=user.id).first()
+    c = db.query(m.Company).filter(teams.mine(db, user)).first()
     if not c:
         raise HTTPException(403, "Company profile required")
     require_company_approved(c)
@@ -38,7 +39,7 @@ def calendar_out(row):
 
 @router.get("/calendars")
 def calendars(user=Depends(member), db=Depends(get_db)):
-    return [calendar_out(c) for c in s.calendars(db, user.id)]
+    return [calendar_out(c) for c in s.calendars(db, teams.account(db, user).id)]
 
 
 @router.get("/calendars/history")
@@ -58,15 +59,16 @@ def save_calendar(payload: s.Calendar, user=Depends(member), db=Depends(get_db))
         raise HTTPException(403, "Candidates can only set their own availability")
     if user.role == "company":
         employer(db, user)
-    s.lock(db, user.id)
-    row = db.query(m.InterviewCalendar).filter_by(owner_id=user.id, label=label).first()
+    owner = teams.account(db, user).id
+    s.lock(db, owner)
+    row = db.query(m.InterviewCalendar).filter_by(owner_id=owner, label=label).first()
     rules = payload.model_dump(mode="json", exclude={"version", "label"})
     if row and row.rules == rules:
         return calendar_out(row)
     if payload.version != (row.version if row else 0):
         raise HTTPException(409, "Availability changed. Reload first.")
     if not row:
-        row = m.InterviewCalendar(owner_id=user.id, label=label)
+        row = m.InterviewCalendar(owner_id=owner, label=label)
         db.add(row)
     row.version = payload.version + 1
     row.rules = rules
@@ -90,7 +92,7 @@ def owned(db, user, aid, write=False):
     if not app or app.job.company_id != c.id:
         raise HTTPException(404, "Application not found")
     if write:
-        s.lock(db, user.id, app.user_id)
+        s.lock(db, c.user_id, app.user_id)
         db.refresh(app, with_for_update=True)
     return app
 
@@ -128,7 +130,7 @@ def suggest(plan: s.Plan, user=Depends(company), db=Depends(get_db)):
     ):
         raise HTTPException(409, "Application unavailable")
     validate_round(db, app, plan)
-    choices = s.slots(db, app, user.id, plan, plan.interview_id)
+    choices = s.slots(db, app, app.job.company.user_id, plan, plan.interview_id)
     return dict(total=len(choices), slots=choices[:30])
 
 
@@ -152,7 +154,7 @@ def confirm(plan: s.Booking, user=Depends(company), db=Depends(get_db)):
     s.check(
         db,
         app,
-        user.id,
+        app.job.company.user_id,
         start,
         plan.duration,
         plan.buffer,
@@ -171,7 +173,7 @@ def confirm(plan: s.Booking, user=Depends(company), db=Depends(get_db)):
         db.add(row)
     row.scheduled_at = start
     row.interview_preferences = {
-        **(row.interview_preferences or interview_policy(user)),
+        **(row.interview_preferences or interview_policy(app.job.company.user)),
         "duration": plan.duration,
         "buffer": plan.buffer,
         "panel": plan.panel,
@@ -196,7 +198,7 @@ def allowed(db, user, iid, write=False):
     if (
         not row
         or (user.role == "user" and row.user_id != user.id)
-        or (user.role == "company" and row.job.company.user_id != user.id)
+        or (user.role == "company" and not db.query(m.Company.id).filter(m.Company.id == row.job.company_id, teams.mine(db, user)).first())
     ):
         raise HTTPException(404, "Interview not found")
     if write:
@@ -242,6 +244,7 @@ def respond(iid: int, payload: s.Decision, user=Depends(member), db=Depends(get_
     row.interview_preferences = {**p, "response": response}
     s.record(db, row, user.id, payload.action, payload.key, digest)
     s.application_status(db, row.application)
+    rounds.answered(db, row, payload.action, candidate)
     create_notification(
         db,
         row.job.company.user_id if candidate else row.user_id,

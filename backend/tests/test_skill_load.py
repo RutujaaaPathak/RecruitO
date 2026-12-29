@@ -213,7 +213,7 @@ def test_skill_load(tmp_path,monkeypatch):
 
 
 @contextmanager
-def instance(tmp_path, number, *, keepalive=20):
+def instance(tmp_path, number, *, keepalive=20, setup=""):
     """Serve the real app in an independent interpreter, with private loopback port."""
     import subprocess
     import sys
@@ -247,7 +247,7 @@ async def serve():
         watcher.cancel()
 asyncio.run(serve())
 """
-    proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(ready), str(stop)],
+    proc = subprocess.Popen([sys.executable, "-B", "-c", setup+code, str(ready), str(stop)],
         env=dict(os.environ, PYTHONHASHSEED=str(number+101), OMP_NUM_THREADS="1",
                  OPENBLAS_NUM_THREADS="1"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

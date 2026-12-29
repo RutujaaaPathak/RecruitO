@@ -1096,8 +1096,10 @@ class AptitudeAnswer(Base):
 # Technical Video Interview: a candidate's live interview session
 # -----------------------------
 class VideoInterview(Base):
-    """A live AI video interview session anchored to one of the candidate's
-    applications.
+    """A practice interview on camera. It belongs to the candidate, not to a company.
+
+    ``focus`` holds what the candidate chose (skills and level, or HR sections).
+    Older sessions have an application instead.
 
     ``interview_type`` discriminates the interview flavour: ``"technical"``
     (technical, project, problem-solving, behavioral questions) or ``"hr"``
@@ -1121,8 +1123,9 @@ class VideoInterview(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     application_id = Column(
-        Integer, ForeignKey("applications.id"), nullable=False, index=True
+        Integer, ForeignKey("applications.id"), nullable=True, index=True
     )
+    focus = Column(JSON, nullable=True)
     status = Column(
         Enum(AssessmentStatusEnum, name="assessmentstatusenum"),
         default=AssessmentStatusEnum.in_progress,
@@ -1730,3 +1733,31 @@ adaptive_tables = _adaptive_tables(Base.metadata)
 
 from app.resource_schema_v1 import define as _resource_tables
 resource_tables = _resource_tables(Base.metadata)
+
+from app.project_schema_v1 import define as _project_tables
+project_tables = _project_tables(Base.metadata)
+
+from app.resume_schema_v1 import define as _resume_tables
+resume_tables = _resume_tables(Base.metadata)
+
+from app.discovery_schema_v1 import define as _discovery_tables
+discovery_tables = _discovery_tables(Base.metadata)
+
+from app.deadline_schema_v1 import define as _deadline_table
+job_deadlines = _deadline_table(Base.metadata)
+
+from app.team_schema_v1 import define as _team_tables
+team_tables = _team_tables(Base.metadata)
+
+from app.talent_schema_v1 import define as _talent_tables
+talent_tables = _talent_tables(Base.metadata)
+
+from app.workflow_schema_v1 import define as _workflow_tables
+workflow_tables = _workflow_tables(Base.metadata)
+
+from app.offer_schema_v1 import define as _offer_tables
+offer_tables = _offer_tables(Base.metadata)
+
+
+from app.execution_schema_v1 import define as _execution_tables
+execution_tables = _execution_tables(Base.metadata)

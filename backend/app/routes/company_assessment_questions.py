@@ -6,6 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
+from app.execution import jobs, requests, runtime
+from app.rate_limit import check_cost
 from app.deps import (
     get_db,
     get_company_for_user,
@@ -209,6 +211,7 @@ def generate_questions(
 ):
     """Generate AI questions for an assessment section, validate them, detect duplicates,
     and persist them as draft questions."""
+    check_cost("ai", current_user.id)
     if payload is None:
         payload = schemas.AssessmentGenerationConfig()
 
@@ -268,6 +271,12 @@ def generate_questions(
     db.commit()
     db.refresh(job)
 
+    if background_tasks is not None and runtime.accepting(db):
+        # A stored job survives a restart, unlike a task of this request.
+        jobs.accept(db, "ai_generation", current_user.id, scope=f"generation:{job.id}", generation=job.id,
+                    company=assessment.company_id, correlation=requests.number())
+        db.commit()
+        return schemas.AssessmentGenerationJobOut.model_validate(job)
     if background_tasks is not None:
         background_tasks.add_task(_run_generation_job, job.id, section.id, payload)
         return schemas.AssessmentGenerationJobOut.model_validate(job)

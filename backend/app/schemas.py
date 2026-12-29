@@ -1,6 +1,6 @@
 # pyrefly: ignore [missing-import]
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
-from typing import Optional, List, Literal, Dict, Any
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, model_validator
+from typing import Annotated, Optional, List, Literal, Dict, Any
 from datetime import datetime, date
 
 from app.models import (
@@ -94,7 +94,45 @@ class CompanyOut(BaseModel):
 # -----------------------------
 # Job
 # -----------------------------
+class JobDetails(BaseModel):
+    """Structured facts entered by the employer. Leave out what is not decided."""
+    model_config = ConfigDict(extra="forbid")
+    employment: Optional[Literal["full_time", "part_time", "internship", "contract"]] = None
+    mode: Optional[Literal["remote", "hybrid", "onsite"]] = None
+    salary_min: Optional[float] = Field(None, ge=0, le=1e9)
+    salary_max: Optional[float] = Field(None, ge=0, le=1e9)
+    currency: Optional[Literal["INR", "USD", "EUR", "GBP"]] = None
+    period: Optional[Literal["hour", "month", "year"]] = None
+    years_min: Optional[float] = Field(None, ge=0, le=50)
+    years_max: Optional[float] = Field(None, ge=0, le=50)
+    graduation_from: Optional[int] = Field(None, ge=1980, le=2100)
+    graduation_to: Optional[int] = Field(None, ge=1980, le=2100)
+    education: Optional[str] = Field(None, max_length=200)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        for low, high, name in (("salary_min", "salary_max", "pay"), ("years_min", "years_max", "experience"),
+                                ("graduation_from", "graduation_to", "graduation year")):
+            a, b = getattr(self, low), getattr(self, high)
+            if a is not None and b is not None and b < a:
+                raise ValueError(f"The highest {name} is below the lowest")
+        if (self.salary_min is not None or self.salary_max is not None) and not (self.currency and self.period):
+            raise ValueError("Choose the currency and the period of the pay")
+        return self
+
+
+def _known_zone(value: str) -> str:
+    from app.services.deadlines import known
+    if not known(value):
+        raise ValueError("Choose a timezone from the list, for example Asia/Kolkata")
+    return value
+
+
+DeadlineZone = Annotated[str, Field(max_length=64), AfterValidator(_known_zone)]
+
+
 class JobCreate(BaseModel):
+    details: Optional[JobDetails] = None
     title: str
     department: Optional[str] = None
     location: Optional[str] = None
@@ -105,10 +143,12 @@ class JobCreate(BaseModel):
     vacancies: Optional[int] = 1
     description: Optional[str] = None
     deadline: Optional[date] = None
+    deadline_timezone: Optional[DeadlineZone] = None
     status: Optional[JobStatusEnum] = JobStatusEnum.open
 
 
 class JobUpdate(BaseModel):
+    details: Optional[JobDetails] = None
     title: Optional[str] = None
     department: Optional[str] = None
     location: Optional[str] = None
@@ -119,6 +159,7 @@ class JobUpdate(BaseModel):
     vacancies: Optional[int] = None
     description: Optional[str] = None
     deadline: Optional[date] = None
+    deadline_timezone: Optional[DeadlineZone] = None
     status: Optional[JobStatusEnum] = None
 
 
@@ -135,10 +176,16 @@ class JobOut(BaseModel):
     vacancies: int
     description: Optional[str] = None
     deadline: Optional[date] = None
+    # The chosen timezone, or null for a deadline that ends with the day in India. closes_at is UTC.
+    deadline_timezone: Optional[str] = None
+    closes_at: Optional[datetime] = None
     status: JobStatusEnum
     posted_on: datetime
     company_name: Optional[str] = None
     applicant_count: int = 0
+    # Read from the listing or entered by the employer. A missing fact stays null.
+    facts: Optional[dict] = None
+    details: Optional[JobDetails] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -161,6 +208,8 @@ class ResumeOut(BaseModel):
 # -----------------------------
 class ApplicationCreate(BaseModel):
     job_id: int
+    # The resume version to submit. The default version is used when absent.
+    resume_version_id: Optional[int] = None
 
 
 class ApplicationOut(BaseModel):
@@ -205,11 +254,37 @@ class SkillGapReport(BaseModel):
     missing_count: int = 0
     coverage_percent: int = 0
     summary: str = ""
+    # "submitted" when the frozen copy was used, "current" for older applications.
+    basis: Optional[Literal["submitted", "current"]] = None
+    basis_note: Optional[str] = None
 
 
 # -----------------------------
 # Semantic match
 # -----------------------------
+class MatchedSkill(BaseModel):
+    name: str
+    importance: Literal["mandatory", "preferred", "mentioned"]
+    soft: bool = False
+    # found: named. related: a tool that involves it. learning: only named as being learned.
+    state: Literal["found", "related", "learning", "missing"]
+    line: Optional[str] = None  # the resume line behind the state
+    listed: bool = False  # named only in a bare list, without described use
+    via: Optional[str] = None  # the related tool
+
+
+class ApplicationMatchOut(BaseModel):
+    """How one submitted resume fits one job. No number here is a chance of being hired."""
+
+    application_id: int
+    has_resume: bool
+    basis: Literal["submitted", "current"]
+    ats_score: Optional[int] = None  # None: the job names no skill to compare
+    skills: List[MatchedSkill] = []
+    meaning_score: Optional[int] = None
+    meaning_fallback: bool = False
+
+
 class SemanticMatchOut(BaseModel):
     application_id: int
     job_id: int
@@ -224,6 +299,9 @@ class SemanticMatchOut(BaseModel):
     embedding_model: Optional[str] = None
     used_fallback: bool = False
     explanation: Optional[str] = None
+    # "submitted" when the frozen copy was used, "current" for older applications.
+    basis: Optional[Literal["submitted", "current"]] = None
+    basis_note: Optional[str] = None
 
 
 # -----------------------------
@@ -293,6 +371,9 @@ class RetrievedChunksOut(BaseModel):
     model_used: str = "none"
     used_fallback: bool = False
     chunks: List[RetrievedChunkOut] = []
+    # "submitted" when the frozen copy was used, "current" for older applications.
+    basis: Optional[Literal["submitted", "current"]] = None
+    basis_note: Optional[str] = None
 
 
 # -----------------------------
@@ -375,6 +456,8 @@ class ChatReplyOut(BaseModel):
     generated_by: Literal["llm", "fallback"] = "fallback"
     notice: Optional[str] = None
     model_used: str = "none"
+    # Questions that make sense next. Not stored with the message.
+    suggestions: List[str] = []
 
 
 # -----------------------------
@@ -681,6 +764,9 @@ class CodingTestDetailOut(BaseModel):
     status: CodingTestStatusEnum
     total_problems: int
     solved_count: int
+    # Finished by the candidate while accepted code is still being graded.
+    closed: bool = False
+    work: List[dict] = []
     solve_summary: CodingSolveSummary
     score: Optional[int] = None
     passed: Optional[bool] = None
@@ -825,7 +911,8 @@ class AptitudeTestDetailOut(BaseModel):
 # Technical Video Interview
 # -----------------------------
 class VideoInterviewStartIn(BaseModel):
-    """Body used to create a video interview session for an application.
+    """Body used to create a practice interview from chosen skills or HR sections.
+    ``application_id`` is only for the former interviews about one application.
 
     ``interview_type`` selects the interview flavour: ``"technical"`` (default)
     for the technical AI interview or ``"hr"`` for the HR mock interview. The
@@ -833,7 +920,11 @@ class VideoInterviewStartIn(BaseModel):
     state at the moment the room is entered.
     """
 
-    application_id: int
+    application_id: Optional[int] = None
+    skills: List[str] = Field(default_factory=list, max_length=10)
+    sections: List[str] = Field(default_factory=list, max_length=10)
+    level: Literal["beginner", "intermediate", "advanced"] = "intermediate"
+    count: int = Field(default=5, ge=3, le=8)
     interview_type: Literal["technical", "hr"] = "technical"
     camera_enabled: bool = True
     microphone_enabled: bool = True
@@ -857,7 +948,8 @@ class VideoInterviewAnswerIn(BaseModel):
 
 class VideoInterviewListOut(BaseModel):
     id: int
-    application_id: int
+    application_id: Optional[int] = None
+    focus: Optional[dict] = None
     interview_type: str = "technical"
     job_title: Optional[str] = None
     company_name: Optional[str] = None
@@ -873,7 +965,8 @@ class VideoInterviewListOut(BaseModel):
 
 class VideoInterviewDetailOut(BaseModel):
     id: int
-    application_id: int
+    application_id: Optional[int] = None
+    focus: Optional[dict] = None
     user_id: int
     interview_type: str = "technical"
     job_title: Optional[str] = None
@@ -1335,6 +1428,8 @@ class AssessmentAnswerOut(BaseModel):
     question_type: AssessmentQuestionTypeEnum | Literal["interview"]
     selected_option: Optional[int] = None
     language: Optional[str] = None
+    # False while accepted code waits for its grade. Never says what the grade is.
+    graded: bool = True
     created_at: datetime
     updated_at: datetime
 
@@ -1352,6 +1447,7 @@ class CandidateAssessmentAttemptOut(CandidateAssessmentStartOut):
     """
 
     answers: List[AssessmentAnswerOut] = []
+    work: List[dict] = []
     submitted_at: Optional[datetime] = None
 
 
@@ -1365,6 +1461,7 @@ class CandidateAssessmentSubmitOut(BaseModel):
     status: AssessmentAssignmentStatusEnum
     submitted_at: Optional[datetime] = None
     answered_count: int = 0
+    grading_open: int = 0
 
 
 class AssessmentSectionResultOut(BaseModel):
@@ -1446,6 +1543,9 @@ class AssessmentResultOut(BaseModel):
     total_score: int = 0
     maximum_score: int = 0
     percentage: int = 0
+    # final, pending (still being graded) or attention (a system fault, not a wrong answer)
+    grading: Literal["final", "pending", "attention"] = "final"
+    ungraded_questions: int = 0
     evaluation_summary: Optional[str] = None
     sections: List[AssessmentSectionResultOut] = []
 

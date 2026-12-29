@@ -1,4 +1,4 @@
-import { Check, Pencil, X } from "lucide-react";
+import { Check, Pencil  } from "lucide-react";
 import { AssessmentQuestion } from "../../lib/questions";
 import { formatDateTime } from "../../lib/assessments";
 import {
@@ -8,6 +8,8 @@ import {
   questionValidationBadgeClass,
   validationNotesMessage,
 } from "./questionStatus";
+import { Modal } from "../../components/system/Modal";
+import { badge, button, chip } from "../../components/system/styles";
 
 interface QuestionPreviewModalProps {
   question: AssessmentQuestion;
@@ -24,35 +26,35 @@ function TestCaseList({
 }) {
   return (
     <div>
-      <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+      <p className="text-sm font-medium text-ink mb-2">
         {title}
       </p>
       {!cases || cases.length === 0 ? (
-        <p className="text-xs text-gray-500 dark:text-gray-400">None</p>
+        <p className="text-xs text-soft">None</p>
       ) : (
         <div className="space-y-2">
           {cases.map((testCase, index) => (
             <div
               key={index}
-              className="rounded-lg border border-gray-200 dark:border-gray-800 p-3 space-y-2"
+              className="rounded-lg border border-line p-3 space-y-2"
             >
-              <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+              <p className="text-xs font-medium text-soft">
                 Case {index + 1}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">
+                  <p className="text-xs text-soft mb-1">
                     Input
                   </p>
-                  <pre className="whitespace-pre-wrap break-words rounded-lg bg-gray-100 dark:bg-gray-800 p-2 text-xs text-gray-700 dark:text-gray-300">
+                  <pre className="whitespace-pre-wrap break-words rounded-lg bg-sunken p-2 text-xs text-ink">
                     {testCase.input}
                   </pre>
                 </div>
                 <div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">
+                  <p className="text-xs text-soft mb-1">
                     Expected
                   </p>
-                  <pre className="whitespace-pre-wrap break-words rounded-lg bg-gray-100 dark:bg-gray-800 p-2 text-xs text-gray-700 dark:text-gray-300">
+                  <pre className="whitespace-pre-wrap break-words rounded-lg bg-sunken p-2 text-xs text-ink">
                     {testCase.expected}
                   </pre>
                 </div>
@@ -73,86 +75,67 @@ export default function QuestionPreviewModal({
   const validationMessage = validationNotesMessage(question.validation_notes);
 
   return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 px-4">
-      <div
-        className="
-          bg-white dark:bg-gray-900
-          w-full max-w-2xl max-h-[90vh] overflow-y-auto
-          rounded-2xl p-6
-          border border-gray-200 dark:border-gray-800
-          shadow-xl space-y-5
-        "
-      >
-        <div className="flex justify-between items-start gap-4">
-          <div className="min-w-0">
-            <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-              Question Preview
-            </h3>
-            <div className="flex flex-wrap items-center gap-2 mt-2">
+    <Modal title="Question Preview" size="lg" closeLabel="Close question preview" onClose={onClose}>
+            <div className="flex flex-wrap items-center gap-2">
               <span
-                className={`px-2.5 py-1 rounded-full text-xs font-medium ${questionReviewBadgeClass(
+                className={`${badge} ${questionReviewBadgeClass(
                   question.review_status
                 )}`}
               >
                 {QUESTION_REVIEW_STATUS_LABELS[question.review_status]}
               </span>
               <span
-                className={`px-2.5 py-1 rounded-full text-xs font-medium ${questionValidationBadgeClass(
+                className={`${badge} ${questionValidationBadgeClass(
                   question.validation_status
                 )}`}
               >
                 {QUESTION_VALIDATION_STATUS_LABELS[question.validation_status]}
               </span>
               {question.source === "ai" && (
-                <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-400">
+                <span className={badge + " bg-brand-tint text-brand-ink"}>
                   AI generated
                 </span>
               )}
             </div>
-          </div>
-          <button onClick={onClose} aria-label="Close question preview">
-            <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-          </button>
-        </div>
 
         <div className="flex flex-wrap gap-2 text-xs">
-          <span className="rounded-lg bg-gray-100 dark:bg-gray-800 px-2.5 py-1 text-gray-700 dark:text-gray-300">
+          <span className={chip}>
             {question.question_type === "mcq" ? "Multiple choice" : "Coding"}
           </span>
           {question.category && (
-            <span className="rounded-lg bg-gray-100 dark:bg-gray-800 px-2.5 py-1 text-gray-700 dark:text-gray-300">
+            <span className={chip}>
               Topic: {question.category}
             </span>
           )}
           {question.difficulty && (
-            <span className="rounded-lg bg-gray-100 dark:bg-gray-800 px-2.5 py-1 text-gray-700 dark:text-gray-300 capitalize">
+            <span className={chip + " capitalize"}>
               Difficulty: {question.difficulty}
             </span>
           )}
           {question.marks != null && (
-            <span className="rounded-lg bg-gray-100 dark:bg-gray-800 px-2.5 py-1 text-gray-700 dark:text-gray-300">
+            <span className={chip}>
               {question.marks} marks
             </span>
           )}
         </div>
 
         {question.title && (
-          <h4 className="text-base font-semibold text-gray-900 dark:text-white">
+          <h4 className="text-base font-semibold text-ink">
             {question.title}
           </h4>
         )}
 
         <div>
-          <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <p className="text-sm font-medium text-ink mb-2">
             Question
           </p>
-          <p className="whitespace-pre-wrap text-sm text-gray-900 dark:text-white rounded-xl border border-gray-200 dark:border-gray-800 p-4">
+          <p className="whitespace-pre-wrap text-sm text-ink rounded-lg border border-line p-4">
             {question.question_text}
           </p>
         </div>
 
         {validationMessage && (
-          <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-xs text-red-600 dark:text-red-400">
+          <div className="rounded-lg bg-bad-tint border border-transparent p-3 text-xs text-bad">
             <p className="font-medium mb-1">Validation issue</p>
             <p>{validationMessage}</p>
           </div>
@@ -160,7 +143,7 @@ export default function QuestionPreviewModal({
 
         {question.question_type === "mcq" && (
           <div>
-            <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+            <p className="text-sm font-medium text-ink mb-2">
               Options
             </p>
             <div className="space-y-2">
@@ -169,13 +152,13 @@ export default function QuestionPreviewModal({
                 return (
                   <div
                     key={index}
-                    className={`flex items-start gap-3 rounded-xl border p-3 text-sm ${
+                    className={`flex items-start gap-3 rounded-lg border p-3 text-sm ${
                       isCorrect
-                        ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300"
-                        : "border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-300"
+                        ? "border-good/40 bg-good-tint text-good"
+                        : "border-line text-ink"
                     }`}
                   >
-                    <span className="w-6 h-6 shrink-0 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-xs font-semibold">
+                    <span className="w-6 h-6 shrink-0 rounded-full bg-sunken flex items-center justify-center text-xs font-semibold">
                       {String.fromCharCode(65 + index)}
                     </span>
                     <span className="flex-1 whitespace-pre-wrap break-words">
@@ -197,7 +180,7 @@ export default function QuestionPreviewModal({
         {question.question_type === "coding" && (
           <div className="space-y-3">
             {question.source === "ai" && (
-              <p className="rounded-lg bg-indigo-500/10 p-3 text-sm">
+              <p className="rounded-lg bg-brand-tint p-3 text-sm">
                 {Array.isArray(question.validation_notes?.verified_languages)
                   ? "Docker verified " + String(question.validation_notes.verified_cases) + " cases in " +
                     question.validation_notes.verified_languages.join(", ") + ". Review the statement and edge cases before approval."
@@ -206,30 +189,30 @@ export default function QuestionPreviewModal({
             )}
             {question.input_format && (
               <div>
-                <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <p className="text-sm font-medium text-ink mb-1">
                   Input Format
                 </p>
-                <p className="text-sm whitespace-pre-wrap text-gray-600 dark:text-gray-400">
+                <p className="text-sm whitespace-pre-wrap text-soft">
                   {question.input_format}
                 </p>
               </div>
             )}
             {question.output_format && (
               <div>
-                <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <p className="text-sm font-medium text-ink mb-1">
                   Output Format
                 </p>
-                <p className="text-sm whitespace-pre-wrap text-gray-600 dark:text-gray-400">
+                <p className="text-sm whitespace-pre-wrap text-soft">
                   {question.output_format}
                 </p>
               </div>
             )}
             {question.constraints && (
               <div>
-                <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <p className="text-sm font-medium text-ink mb-1">
                   Constraints
                 </p>
-                <p className="text-sm whitespace-pre-wrap text-gray-600 dark:text-gray-400">
+                <p className="text-sm whitespace-pre-wrap text-soft">
                   {question.constraints}
                 </p>
               </div>
@@ -241,10 +224,10 @@ export default function QuestionPreviewModal({
 
         {question.explanation && (
           <div>
-            <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+            <p className="text-sm font-medium text-ink mb-2">
               Explanation
             </p>
-            <p className="text-sm whitespace-pre-wrap text-gray-600 dark:text-gray-400 rounded-xl bg-gray-100 dark:bg-gray-800 p-3">
+            <p className="text-sm whitespace-pre-wrap text-soft rounded-lg bg-sunken p-3">
               {question.explanation}
             </p>
           </div>
@@ -253,7 +236,7 @@ export default function QuestionPreviewModal({
         {(question.source === "ai" ||
           question.generated_at ||
           question.reviewed_at) && (
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-3 space-y-1 text-xs text-gray-500 dark:text-gray-400">
+          <div className="rounded-lg border border-line p-3 space-y-1 text-xs text-soft">
             {question.source === "ai" && (
               <p>
                 Generated
@@ -278,19 +261,18 @@ export default function QuestionPreviewModal({
         <div className="flex justify-end gap-3 pt-2">
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300"
+            className={button.secondary}
           >
             Close
           </button>
           <button
             onClick={() => onEdit(question)}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition"
+            className={button.primary}
           >
             <Pencil size={14} />
             Edit Question
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

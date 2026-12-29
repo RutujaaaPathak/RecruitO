@@ -8,7 +8,7 @@ New files under backend:
 
 - app/roadmap_schema_v1.py and app/roadmap_catalog_v1.py contain the initial relational schema and reviewed curriculum inputs. Treat them as migration dependencies and introduce new revisions for future changes.
 - alembic/versions/0031_career_roadmap.py adds the tables and seeds the catalogue from 0030_code_review. The insert uses PostgreSQL ON CONFLICT DO NOTHING. Reapplying the seed does not overwrite rows. The migration intentionally refuses destructive downgrade.
-- app/services/roadmap_analysis.py uses profile skills, the latest stored resume text, existing ATS gap and evidence services, finished personal practice and eligible job tags.
+- app/services/roadmap_analysis.py uses profile skills, the text of the default resume version (or the latest upload), existing ATS gap and evidence services, finished personal practice and eligible job tags.
 - app/services/roadmap_schedule.py contains prerequisite validation, ordering, time budgets and progress calculations.
 - app/services/roadmap_coach.py uses the configured Gemini-first provider factory and a bounded Pydantic response schema.
 - app/services/roadmap.py manages ownership, saves versions, carries work and builds task descriptions.
@@ -85,7 +85,7 @@ The final browser-enabled run passed 21 tests including the related skill-gap an
 
 ## Phase 2 learning resources
 
-After generating a plan, open Learning resources on a daily session or Topic resources under Explore scheduled topics. Saved resources lists your bookmarks. Use Show alternatives for the next three matches. Completion and ratings follow a resource within a topic across versions. Neither action changes study hours or verified skills.
+After generating a plan, open Learning resources on a daily session or Topic resources under a skill in the Skills panel. Saved resources lists your bookmarks. Use Show alternatives for the next three matches. Completion and ratings follow a resource within a topic across versions. Neither action changes study hours or verified skills.
 
 Revision `0032_learning_resources` adds five tables. Only upgrade another environment after approval and backup, using `.\\venv\\Scripts\\python.exe -m alembic upgrade 0032_learning_resources` from backend. Restart the API and rebuild or restart the frontend with the commands above. No new packages are needed.
 
@@ -152,3 +152,7 @@ Missed days can now be rescheduled from Roadmap changes. Completed sessions and 
 ## Phase 1 limits and next steps (historical)
 
 This phase does not deliver course links, adaptive quizzes, a learning-resource index or external skill credentials. An unknown custom role uses the general template and selected technologies. Unknown technologies receive an eight-hour introductory estimate. Catalogue descriptions and the core UI are English. Language and cost preferences guide coaching, not verified resource availability. Weekly time blocks do not support specific weekdays, holidays or rescheduling missed days. The design is suitable for functional evaluation. High-volume concurrent generation, accessibility audits and long-term retention policies need separate review. Phase 2 should map curated resources to the existing skill keys with language, budget, accessibility and licensing metadata and collect learner feedback to refine effort estimates.
+
+## Phases 6 and 7 projects and practical evidence
+
+Revision `0036_project_mentor` adds project recommendations, a guided workspace, the mentor, GitHub analysis, a technical viva and portfolio export. It is the current migration target, and only the Projects pages need it. The Portfolio project milestone links to Projects. See [PROJECT_MENTOR.md](PROJECT_MENTOR.md) and [GITHUB_SKILL_VERIFICATION.md](GITHUB_SKILL_VERIFICATION.md).

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.deps import get_db
 from app.auth import RoleChecker
 from app import models, schemas
+from app.services import chat_account
 from app.services.rag_chat import (
     ChatUnavailable,
     run_chat_turn,
@@ -131,7 +132,19 @@ def send_chat_message(
         generated_by=result["generated_by"],
         notice=result["notice"],
         model_used=result["model_used"],
+        suggestions=result.get("suggestions") or [],
     )
+
+
+@router.get("/suggestions", response_model=list[str])
+def suggest_questions(
+    application_id: int | None = None,
+    current_user: models.User = Depends(candidate_only),
+    db: Session = Depends(get_db),
+):
+    """First questions that fit the candidate's own account, or one of their applications."""
+    application = _owned_application(db, current_user, application_id) if application_id is not None else None
+    return chat_account.starters(db, current_user, application)
 
 
 @router.get("/sessions", response_model=list[schemas.ChatSessionOut])

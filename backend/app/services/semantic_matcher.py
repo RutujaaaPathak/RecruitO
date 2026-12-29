@@ -12,8 +12,12 @@ deterministic local fallback is used so the score pipeline never crashes.
 Nothing here calls an external LLM or API.
 """
 import hashlib
+import logging
+import os
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
+from threading import Lock, Thread
 from typing import List, Optional
 
 from app.services.resume_parser import _normalize
@@ -50,28 +54,43 @@ class SemanticMatchResult:
 
 _model: object = None  # cached SentenceTransformer instance
 _model_error: Optional[str] = None  # reason the model is unavailable
+_loading = Lock()
 
 
 def get_embedding_model(model_name: str = DEFAULT_MODEL):
-    """Return a lazily-loaded, process-cached SentenceTransformer.
+    """Return the process-wide SentenceTransformer, loading it once.
 
-    The first call loads and locally caches the model from Hugging Face. If the
-    load fails (offline / missing weights), the error is recorded and a `None`
-    is returned so callers can fall back to the local embedding.
+    Requests that arrive together wait for one load instead of each loading a
+    copy. Files on disk are used without asking Hugging Face; only a computer
+    that never had the model downloads it. If that fails the reason is recorded
+    and None is returned, so callers use the local embedding.
     """
     global _model, _model_error
     if _model is not None:
         return _model
+    with _loading:
+        if _model is not None:
+            return _model
+        try:
+            from sentence_transformers import SentenceTransformer
 
-    try:
-        from sentence_transformers import SentenceTransformer
-
-        _model = SentenceTransformer(model_name)
-        _model_error = None
-    except Exception as exc:  # pragma: no cover - depends on environment
-        _model = None
-        _model_error = str(exc)
+            # Its progress bars follow the log level and would fill the server log.
+            logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
+            try:
+                _model = SentenceTransformer(model_name, local_files_only=True)
+            except Exception:
+                _model = SentenceTransformer(model_name)
+            _model_error = None
+        except Exception as exc:  # pragma: no cover - depends on environment
+            _model = None
+            _model_error = str(exc)
     return _model
+
+
+def preload() -> None:
+    """Load the model beside a starting server, so that no visitor waits for it."""
+    if os.getenv("RECRUITO_PRELOAD_MODEL", "1") != "0":
+        Thread(target=get_embedding_model, name="embedding-model", daemon=True).start()
 
 
 # ---------------------------------------------------------------------------
@@ -118,20 +137,104 @@ def _cosine(a: List[float], b: List[float]) -> float:
     return dot  # both vectors are unit-normalized for the fallback and SBERT
 
 
-def _encode_texts(resume_text: str, job_description: str):
-    """Encode both texts, returning (vec_resume, vec_job, model, fallback_flag)."""
-    model = get_embedding_model()
-    if model is None:
-        return (
-            _fallback_embedding(resume_text),
-            _fallback_embedding(job_description or ""),
-            "fallback",
-            True,
-        )
+# Cosine of the closest passage for unrelated and for clearly matching text with this model.
+# Chosen on the development pairs in tests/resume_eval.py, not on the held-out pairs.
+LOW, HIGH = 0.2, 0.6
+MOST = 160  # Passages read from one resume.
+_CONTACT = re.compile(r"@|https?://|www\.|linkedin\.com|github\.com|\+?\d[\d ()-]{8,}")
 
-    # Sentence transformer returns a numpy array; squeeze to 1-D.
-    vectors = model.encode([resume_text, job_description or ""])
-    return (vectors[0], vectors[1], DEFAULT_MODEL, False)
+
+def _short(text: str, size: int = 60) -> List[str]:
+    """Pieces the model can read whole. It ignores what follows its first 256 word pieces."""
+    words = text.split()
+    return [" ".join(words[i:i + size]) for i in range(0, len(words), size)]
+
+
+def job_passages(text: str) -> List[str]:
+    """The sentences of a job that describe the work, without company and benefits text."""
+    from app.services.job_requirements import sentences
+
+    found = [p for group, s in sentences(text) if group != "skip" for p in _short(s)]
+    return list(dict.fromkeys(found))[:40] or _short(text)[:40]
+
+
+def resume_passages(text: str) -> List[str]:
+    """Every line, and each line with the next one, because PDF text breaks inside sentences."""
+    from app.services.match_score import WEAK, listing
+
+    lines = [s for line in text.splitlines() if (s := line.strip(" \t•●▪◦*·-")) and not _CONTACT.search(s)]
+    # A bare list of skills and "eager to learn" describe no work. The skills match already reads the lists.
+    lines = [s for s in lines if not listing(s) and not WEAK.search(s)] or lines
+    pairs = [f"{a} {b}" for a, b in zip(lines, lines[1:])]
+    found = [p for s in lines + pairs for p in _short(s)]
+    return list(dict.fromkeys(found))[:MOST] or _short(text)[:MOST]
+
+
+_results: "OrderedDict[str, tuple]" = OrderedDict()  # digest of both texts -> mean cosine and score
+_results_lock = Lock()
+
+
+def _digest(resume_text: str, job_text: str) -> str:
+    return hashlib.sha256(f"{len(resume_text)}|{resume_text}{job_text}".encode()).hexdigest()
+
+
+def _measure(resume_vectors, job_vectors) -> tuple:
+    """(mean closest cosine, score) over the passages of the job."""
+    import numpy as np
+
+    near = np.clip((np.asarray(job_vectors) @ np.asarray(resume_vectors).T).max(axis=1), 0.0, 1.0)
+    share = np.clip((near - LOW) / (HIGH - LOW), 0.0, 1.0)
+    return float(near.mean()), int(round(float(share.mean()) * 100))
+
+
+def compute_many(pairs: List[tuple]) -> List[SemanticMatchResult]:
+    """Results for (resume text, job text) pairs. All new texts are embedded in one batch.
+
+      1. The job is split into sentences and the resume into lines.
+      2. For every job sentence, cosine similarity finds the closest resume line.
+      3. LOW and below is unrelated (0), HIGH and above is a clear match (1).
+      4. The score is the average over the job sentences, times 100.
+
+    Comparing passages reads the whole resume. Comparing two whole texts did not,
+    and its raw cosine rarely passed 60 even for an excellent match.
+    """
+    out: List[Optional[SemanticMatchResult]] = [None] * len(pairs)
+    todo = []
+    for i, (resume, job) in enumerate(pairs):
+        empty = "resume text" if not (resume or "").strip() else "job description" if not (job or "").strip() else None
+        if empty:
+            out[i] = SemanticMatchResult(0, 0.0, DEFAULT_MODEL, False, f"Empty {empty}; similarity is 0.")
+        else:
+            todo.append(i)
+    model = get_embedding_model() if todo else None
+    name = "fallback" if model is None else DEFAULT_MODEL
+    done, missing = {}, []
+    for i in todo:
+        key = _digest(*pairs[i])
+        with _results_lock:
+            hit = _results.get(key) if model is not None else None
+        if hit:
+            done[i] = hit
+        else:
+            missing.append((i, key, resume_passages(pairs[i][0]), job_passages(pairs[i][1])))
+    texts = list(dict.fromkeys(t for _, _, a, b in missing for t in a + b))
+    if texts:
+        encoded = [_fallback_embedding(t) for t in texts] if model is None else model.encode(texts)
+        vectors = dict(zip(texts, encoded))
+        for i, key, a, b in missing:
+            done[i] = _measure([vectors[t] for t in a], [vectors[t] for t in b])
+            if model is not None:
+                with _results_lock:
+                    _results[key] = done[i]
+                    while len(_results) > 4096:
+                        _results.popitem(last=False)
+    for i, (cosine, score) in done.items():
+        out[i] = SemanticMatchResult(
+            score, cosine, name, model is None,
+            f"Each sentence of the job was compared with the closest line of the resume. "
+            f"The average cosine similarity is {cosine:.2f}, which is a score of {score}.",
+        )
+    return out
 
 
 def compute_semantic_score(
@@ -139,55 +242,5 @@ def compute_semantic_score(
     job_description: Optional[str],
     model_name: str = DEFAULT_MODEL,
 ) -> SemanticMatchResult:
-    """Score how semantically similar a resume is to a job description.
-
-    Scoring formula (fully explainable):
-      1. Encode the resume text and the job description to fixed-size vectors
-         using Sentence Transformers (fallback: deterministic hashed term
-         vectors) after normalizing with the resume parser's normalizer.
-      2. cosine_similarity = dot(unit_normalized_resume, unit_normalized_job),
-         i.e. the cosine of the angle between the embeddings, clamped to [0, 1]
-         (negative similarity is treated as 0 — unrelated text).
-      3. semantic_score = round(cosine_similarity * 100).
-
-    This is a *separate* signal from the existing ATS `compute_match_score` and
-    does not modify that score. It captures meaning beyond explicit keyword /
-    skill overlap (e.g. "backend engineer" vs "server-side developer").
-    """
-    if not resume_text or not resume_text.strip():
-        return SemanticMatchResult(
-            score=0,
-            cosine_similarity=0.0,
-            embedding_model=model_name,
-            used_fallback=False,
-            explanation="Empty resume text; similarity is 0.",
-        )
-    if not job_description or not job_description.strip():
-        return SemanticMatchResult(
-            score=0,
-            cosine_similarity=0.0,
-            embedding_model=model_name,
-            used_fallback=False,
-            explanation="Empty job description; similarity is 0.",
-        )
-
-    vec_resume, vec_job, model_used, used_fallback = _encode_texts(
-        resume_text, job_description
-    )
-    raw = _cosine(list(vec_resume), list(vec_job))
-    # Clamp cosine to [0, 1] so unrelated/orthogonal text scores 0.
-    cosine = max(0.0, min(1.0, float(raw)))
-    score = int(round(cosine * 100))
-
-    explanation = (
-        f"Embeddings from '{model_used}' compared with cosine similarity "
-        f"(cosine = {cosine:.3f}); semantic_score = round(cosine x 100) = {score}. "
-        f"Computed independently of the rule-based ATS score."
-    )
-    return SemanticMatchResult(
-        score=score,
-        cosine_similarity=cosine,
-        embedding_model=model_used,
-        used_fallback=used_fallback,
-        explanation=explanation,
-    )
+    """How closely one resume reads like one job, 0-100. See compute_many."""
+    return compute_many([(resume_text, job_description or "")])[0]

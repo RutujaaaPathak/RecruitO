@@ -24,7 +24,7 @@ export function LearningCoach({path,ai,go}:{path:string;ai:boolean;go:Navigate})
     else go(({today:"today",revision:"revision",analytics:"analytics",replan:"roadmap"} as const)[a.kind as "today"]??"overview");
   }
   return <section className={panel+" space-y-3"}>
-    <h2 className="text-xl font-semibold">Learning coach</h2>
+    <h2 className="text-lg font-semibold">Learning coach</h2>
     <p className={muted}>Answers come from your recorded practice and schedule. {ai?"AI may reword the computed facts, never your question.":"AI wording is off for this goal."}</p>
     <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void ask(question)}}>
       <label className="min-w-0 flex-1 basis-60 text-sm font-medium">Ask about your learning<input className={field} maxLength={500} value={question} onChange={e=>setQuestion(e.target.value)}/></label>
@@ -33,7 +33,7 @@ export function LearningCoach({path,ai,go}:{path:string;ai:boolean;go:Navigate})
     <div className="flex flex-wrap gap-2">{examples.map(q=><Button key={q} size="sm" variant="outline" className="h-auto whitespace-normal py-1.5 text-left" disabled={busy} onClick={()=>ask(q)}>{q}</Button>)}</div>
     {ai && <label className="block text-sm"><input type="checkbox" checked={explain} onChange={()=>setExplain(!explain)}/> Add an AI explanation</label>}
     {busy && <p role="status" className={muted}>Checking your records...</p>}
-    {error && <div role="alert" className="rounded-lg border border-red-400 p-3 text-sm">{error} <Button size="sm" variant="outline" onClick={()=>ask(question)}>Retry</Button></div>}
+    {error && <div role="alert" className="rounded-lg border border-bad/50 p-3 text-sm">{error} <Button size="sm" variant="outline" onClick={()=>ask(question)}>Retry</Button></div>}
     {reply && <div className={inset+" space-y-3 text-sm"} aria-live="polite">
       {reply.explanation && <p>{reply.explanation}</p>}
       <ul className="list-disc space-y-1 pl-5">{reply.facts.map((f,i)=><li key={i}>{f}</li>)}</ul>

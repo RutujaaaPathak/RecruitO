@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
-  ArrowLeft,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
-  ChevronUp,
   Pencil,
   Plus,
   Trash2,
-  X,
 } from "lucide-react";
 import CompanyLayout from "./CompanyLayout";
 import AssessmentFormFields from "./AssessmentFormFields";
@@ -41,24 +40,15 @@ import {
   validateAssessmentForm,
   validateSectionForm,
 } from "../../lib/assessments";
+import { BackButton, Facts, Notice, PageHeader } from "../../components/system";
+import { ConfirmDelete, Modal } from "../../components/system/Modal";
+import { badge, button, field, heading, label, number } from "../../components/system/styles";
 
-const inputClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const inputClass = field;
 
-const labelClass =
-  "block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1";
+const labelClass = label;
 
-const iconButtonClass = `
-  p-2 rounded-lg transition
-  text-gray-500 hover:text-gray-900 hover:bg-gray-100
-  dark:text-gray-400 dark:hover:text-white dark:hover:bg-gray-800
-  disabled:opacity-40 disabled:cursor-not-allowed
-`;
+const iconButtonClass = button.icon;
 
 export default function AssessmentDetail() {
   const { id } = useParams<{ id: string }>();
@@ -294,15 +284,9 @@ export default function AssessmentDetail() {
   if (loading) {
     return (
       <CompanyLayout>
-        <div className="max-w-6xl mx-auto space-y-10">
-          <button
-            onClick={() => navigate("/company/assessments")}
-            className="flex items-center gap-2 text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
-          >
-            <ArrowLeft size={18} />
-            Back to Assessments
-          </button>
-          <p className="text-gray-500 dark:text-gray-400">
+        <div className="mx-auto max-w-7xl space-y-6">
+          <BackButton onClick={() => navigate("/company/assessments")}>Back to Assessments</BackButton>
+          <p className="text-soft">
             Loading assessment...
           </p>
         </div>
@@ -313,17 +297,9 @@ export default function AssessmentDetail() {
   if (error || !assessment) {
     return (
       <CompanyLayout>
-        <div className="max-w-6xl mx-auto space-y-10">
-          <button
-            onClick={() => navigate("/company/assessments")}
-            className="flex items-center gap-2 text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
-          >
-            <ArrowLeft size={18} />
-            Back to Assessments
-          </button>
-          <div className="p-4 rounded-xl text-sm bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400">
-            {error || "Assessment not found."}
-          </div>
+        <div className="mx-auto max-w-7xl space-y-6">
+          <BackButton onClick={() => navigate("/company/assessments")}>Back to Assessments</BackButton>
+          <Notice tone="bad">{error || "Assessment not found."}</Notice>
         </div>
       </CompanyLayout>
     );
@@ -331,100 +307,40 @@ export default function AssessmentDetail() {
 
   return (
     <CompanyLayout>
-      <div className="max-w-6xl mx-auto space-y-10">
+      <div className="mx-auto max-w-7xl space-y-6">
 
         {/* Back */}
-        <button
-          onClick={() => navigate("/company/assessments")}
-          className="flex items-center gap-2 text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
-        >
-          <ArrowLeft size={18} />
-          Back to Assessments
-        </button>
+        <BackButton onClick={() => navigate("/company/assessments")}>Back to Assessments</BackButton>
 
         {actionError && (
-          <div className="flex items-center justify-between p-4 rounded-xl text-sm bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400">
-            <span>{actionError}</span>
-            <button
-              onClick={() => setActionError(null)}
-              aria-label="Dismiss error"
-            >
-              <X size={16} />
-            </button>
-          </div>
+          <Notice tone="bad" onDismiss={() => setActionError(null)} dismissLabel="Dismiss error">{actionError}</Notice>
         )}
 
         {successMessage && (
-          <div className="flex items-center justify-between p-4 rounded-xl text-sm bg-green-500/10 border border-green-500/20 text-green-600 dark:text-green-400">
-            <span>{successMessage}</span>
-            <button
-              onClick={() => setSuccessMessage(null)}
-              aria-label="Dismiss message"
-            >
-              <X size={16} />
-            </button>
-          </div>
+          <Notice tone="good" onDismiss={() => setSuccessMessage(null)} dismissLabel="Dismiss message">{successMessage}</Notice>
         )}
 
-        {/* Header */}
-        <div className="flex flex-wrap gap-4 justify-between items-start">
-          <div>
-            <h2 className="text-3xl font-bold text-gray-900 dark:text-white">
-              {assessment.title}
-            </h2>
-            <div className="mt-3 flex items-center gap-2">
-              <span
-                className={`inline-block px-4 py-2 rounded-full text-sm font-medium ${assessmentStatusBadgeClass(
-                  assessment.status
-                )}`}
-              >
-                {ASSESSMENT_STATUS_LABELS[assessment.status]}
-              </span>
-              {assessment.assessment_type && (
-                <span className="inline-block px-4 py-2 rounded-full text-sm font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-400 capitalize">
-                  {assessment.assessment_type === "technical_mcq" ? "Technical MCQ" : assessment.assessment_type}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {!isEditing && (
-            <div className="flex flex-wrap gap-3">
-              <button
-                onClick={startEdit}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition"
-              >
-                <Pencil size={16} />
-                Edit
-              </button>
-
-              <button
-                onClick={() => setShowDeleteModal(true)}
-                className="
-                  bg-red-100 text-red-700 hover:bg-red-200
-                  dark:bg-red-600/20 dark:text-red-400
-                  dark:hover:bg-red-600/30
-                  px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition
-                "
-              >
-                <Trash2 size={16} />
-                Delete
-              </button>
-            </div>
-          )}
-        </div>
+        <PageHeader title={assessment.title} text={<span className="flex flex-wrap gap-2">
+          <span className={badge + " " + assessmentStatusBadgeClass(assessment.status)}>{ASSESSMENT_STATUS_LABELS[assessment.status]}</span>
+          {assessment.assessment_type && <span className={badge + " bg-brand-tint capitalize text-brand-ink"}>{assessment.assessment_type === "technical_mcq" ? "Technical MCQ" : assessment.assessment_type}</span>}
+        </span>}>
+          {!isEditing && <>
+            <button type="button" onClick={() => setShowDeleteModal(true)} className={button.dangerOutline}><Trash2 size={16} aria-hidden />Delete</button>
+            <button type="button" onClick={startEdit} className={button.primary}><Pencil size={16} aria-hidden />Edit</button>
+          </>}
+        </PageHeader>
 
         {/* Details / Edit Form */}
         {isEditing ? (
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-8 shadow-sm space-y-4">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+          <div className="bg-surface border border-line rounded-xl p-5 shadow-panel space-y-4">
+            <h3 className={heading}>
               Edit Assessment
             </h3>
 
             <AssessmentFormFields form={form} onChange={setForm} />
 
             {formError && (
-              <p className="text-sm text-red-600 dark:text-red-400">
+              <p className="text-sm text-bad">
                 {formError}
               </p>
             )}
@@ -433,20 +349,14 @@ export default function AssessmentDetail() {
               <button
                 onClick={handleSave}
                 disabled={saving}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3 rounded-xl font-medium transition disabled:opacity-60"
+                className={button.primary}
               >
                 {saving ? "Saving..." : "Save Changes"}
               </button>
               <button
                 onClick={cancelEdit}
                 disabled={saving}
-                className="
-                  px-6 py-3 rounded-xl border
-                  border-gray-300 dark:border-gray-700
-                  text-gray-600 dark:text-gray-400
-                  hover:bg-gray-50 dark:hover:bg-gray-800
-                  transition disabled:opacity-60
-                "
+                className={button.secondary}
               >
                 Cancel
               </button>
@@ -454,57 +364,31 @@ export default function AssessmentDetail() {
           </div>
         ) : (
           <div
-            className="
-              bg-white dark:bg-gray-900
-              border border-gray-200 dark:border-gray-800
-              rounded-2xl p-8 shadow-sm
-            "
+            className="bg-surface border border-line rounded-xl p-5 shadow-panel"
           >
-            <div className="grid md:grid-cols-2 gap-6 text-sm">
-              <Info
-                label="Duration"
-                value={
-                  assessment.duration_minutes != null
-                    ? `${assessment.duration_minutes} minutes`
-                    : "Not set"
-                }
-              />
-              <Info
-                label="Starts At"
-                value={formatDateTime(assessment.starts_at)}
-              />
-              <Info
-                label="Ends At"
-                value={formatDateTime(assessment.ends_at)}
-              />
-              <Info
-                label="Candidates Assigned"
-                value={String(assessment.assignments.length)}
-              />
-              <Info
-                label="Created On"
-                value={formatDateTime(assessment.created_at)}
-              />
-              <Info
-                label="Last Updated"
-                value={formatDateTime(assessment.updated_at)}
-              />
-            </div>
+            <Facts items={[
+              ["Duration", assessment.duration_minutes != null ? `${assessment.duration_minutes} minutes` : "Not set"],
+              ["Starts At", formatDateTime(assessment.starts_at)],
+              ["Ends At", formatDateTime(assessment.ends_at)],
+              ["Candidates Assigned", assessment.assignments.length],
+              ["Created On", formatDateTime(assessment.created_at)],
+              ["Last Updated", formatDateTime(assessment.updated_at)],
+            ]} />
 
             <div className="mt-6">
-              <p className="text-gray-500 dark:text-gray-400 text-sm mb-1">
+              <p className="text-soft text-sm mb-1">
                 Description
               </p>
-              <p className="text-gray-900 dark:text-white text-sm">
+              <p className="text-ink text-sm">
                 {assessment.description || "No description provided."}
               </p>
             </div>
 
             <div className="mt-4">
-              <p className="text-gray-500 dark:text-gray-400 text-sm mb-1">
+              <p className="text-soft text-sm mb-1">
                 Instructions
               </p>
-              <p className="text-gray-900 dark:text-white text-sm whitespace-pre-wrap">
+              <p className="text-ink text-sm whitespace-pre-wrap">
                 {assessment.instructions || "No instructions provided."}
               </p>
             </div>
@@ -513,21 +397,17 @@ export default function AssessmentDetail() {
 
         {/* Sections */}
         <div
-          className="
-            bg-white dark:bg-gray-900
-            border border-gray-200 dark:border-gray-800
-            rounded-2xl overflow-hidden shadow-sm
-          "
+          className="bg-surface border border-line rounded-xl overflow-hidden shadow-panel"
         >
-          <div className="flex items-center justify-between p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+          <div className="flex items-center justify-between px-5 py-4">
+            <h3 className={heading}>
               Sections
             </h3>
 
             <button
               onClick={openAddSection}
               disabled={sectionBusy}
-              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition disabled:opacity-60"
+              className={button.primary}
             >
               <Plus size={16} />
               Add Section
@@ -535,7 +415,7 @@ export default function AssessmentDetail() {
           </div>
 
           {assessment.sections.length === 0 ? (
-            <p className="px-6 pb-6 text-gray-500 dark:text-gray-400 text-sm">
+            <p className="px-5 pb-6 text-soft text-sm">
               No sections yet. Add your first section.
             </p>
           ) : (
@@ -545,22 +425,18 @@ export default function AssessmentDetail() {
                 return (
                   <li
                     key={section.id}
-                    className="border-t border-gray-200 dark:border-gray-800"
+                    className="border-t border-line"
                   >
-                    <div className="flex flex-wrap items-center gap-4 px-6 py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
-                      <span className="
-                        w-8 h-8 shrink-0 rounded-full
-                        bg-indigo-600/10 text-indigo-600 dark:text-indigo-400
-                        flex items-center justify-center text-sm font-semibold
-                      ">
+                    <div className="flex flex-wrap items-center gap-4 px-5 py-4 hover:bg-sunken/60 transition">
+                      <span className={number}>
                         {section.section_order}
                       </span>
 
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-gray-900 dark:text-white">
+                      <div className="min-w-40 flex-1">
+                        <p className="text-sm font-medium text-ink">
                           {section.title}
                         </p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                        <p className="text-xs text-soft">
                           {SECTION_TYPE_LABELS[section.section_type]}
                           {section.settings?.adaptive_v1 ? " • Adaptive (experimental)" : ""}
                           {section.marks != null && ` • ${section.marks} marks`}
@@ -590,7 +466,7 @@ export default function AssessmentDetail() {
                           aria-label="Move section up"
                           className={iconButtonClass}
                         >
-                          <ChevronUp size={16} />
+                          <ArrowUp size={16} />
                         </button>
 
                         <button
@@ -602,7 +478,7 @@ export default function AssessmentDetail() {
                           aria-label="Move section down"
                           className={iconButtonClass}
                         >
-                          <ChevronDown size={16} />
+                          <ArrowDown size={16} />
                         </button>
 
                         <button
@@ -626,7 +502,7 @@ export default function AssessmentDetail() {
                     </div>
 
                     {expanded && (
-                      <div className="border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60 px-6 py-5">
+                      <div className="border-t border-line bg-sunken px-5 py-5">
                         {Array.isArray(section.settings?.voice_round_v1) ?
                           <ol className="list-decimal pl-5 space-y-3">
                             {section.settings.voice_round_v1.map((item,index)=>
@@ -661,28 +537,7 @@ export default function AssessmentDetail() {
 
         {/* Add / Edit Section Modal */}
         {sectionModal && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="
-              bg-white dark:bg-gray-900
-              w-full max-w-md max-h-[90vh] overflow-y-auto
-              rounded-2xl p-6
-              border border-gray-200 dark:border-gray-800
-              shadow-xl space-y-4
-            ">
-              <div className="flex justify-between items-center">
-                <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                  {sectionModal.mode === "add"
-                    ? "Add Section"
-                    : "Edit Section"}
-                </h3>
-                <button
-                  onClick={() => setSectionModal(null)}
-                  aria-label="Close dialog"
-                >
-                  <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-                </button>
-              </div>
-
+          <Modal title={sectionModal.mode === "add" ? "Add Section" : "Edit Section"} busy={sectionBusy} onClose={() => setSectionModal(null)}>
               <div>
                 <label className={labelClass}>Section Type</label>
                 <select
@@ -733,7 +588,7 @@ export default function AssessmentDetail() {
               </div>
 
               {["aptitude","technical"].includes(sectionForm.section_type) &&
-                <fieldset className="space-y-3 rounded-xl border border-indigo-400/40 p-4 text-sm text-gray-800 dark:text-gray-100">
+                <fieldset className="space-y-3 rounded-lg border border-line p-4 text-sm text-ink">
                   <label className="flex items-center gap-2 font-semibold">
                     <input type="checkbox" checked={!!sectionForm.adaptive}
                       onChange={e=>setSectionForm({...sectionForm, adaptive:e.target.checked})}/>
@@ -772,7 +627,7 @@ export default function AssessmentDetail() {
               <button
                 onClick={handleSectionSubmit}
                 disabled={sectionBusy}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-medium transition disabled:opacity-60"
+                className={button.primary + " w-full"}
               >
                 {sectionBusy
                   ? "Saving..."
@@ -782,116 +637,28 @@ export default function AssessmentDetail() {
               </button>
 
               {sectionError && (
-                <p className="text-sm text-red-600 dark:text-red-400 text-center">
+                <p className="text-sm text-bad text-center">
                   {sectionError}
                 </p>
               )}
-            </div>
-          </div>
+          </Modal>
         )}
 
         {/* Delete Assessment Modal */}
         {showDeleteModal && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="
-              bg-white dark:bg-gray-900
-              border border-gray-200 dark:border-gray-800
-              p-6 rounded-2xl w-full max-w-sm shadow-xl
-            ">
-              <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                Delete Assessment?
-              </h3>
-
-              <p className="text-gray-600 dark:text-gray-400 text-sm mt-2">
-                This will permanently delete “{assessment.title}” along with
-                its sections and assignments. This action cannot be undone.
-              </p>
-
-              <div className="flex justify-end gap-3 mt-6">
-                <button
-                  onClick={() => setShowDeleteModal(false)}
-                  className="
-                    px-4 py-2 rounded-lg
-                    bg-gray-100 text-gray-700
-                    hover:bg-gray-200
-                    dark:bg-gray-800 dark:text-gray-300
-                  "
-                >
-                  Cancel
-                </button>
-
-                <button
-                  onClick={handleDelete}
-                  disabled={deleting}
-                  className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
-                >
-                  {deleting ? "Deleting..." : "Confirm Delete"}
-                </button>
-              </div>
-            </div>
-          </div>
+          <ConfirmDelete title="Delete Assessment?" confirm="Confirm Delete" working="Deleting..." busy={deleting} onClose={() => setShowDeleteModal(false)} onConfirm={() => void handleDelete()}>
+              <p>This will permanently delete “{assessment.title}” along with its sections and assignments. This action cannot be undone.</p>
+            </ConfirmDelete>
         )}
 
         {/* Delete Section Modal */}
         {sectionToDelete && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="
-              bg-white dark:bg-gray-900
-              border border-gray-200 dark:border-gray-800
-              p-6 rounded-2xl w-full max-w-sm shadow-xl
-            ">
-              <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                Delete Section?
-              </h3>
-
-              <p className="text-gray-600 dark:text-gray-400 text-sm mt-2">
-                This will permanently delete “{sectionToDelete.title}”. This
-                action cannot be undone.
-              </p>
-
-              <div className="flex justify-end gap-3 mt-6">
-                <button
-                  onClick={() => setSectionToDelete(null)}
-                  className="
-                    px-4 py-2 rounded-lg
-                    bg-gray-100 text-gray-700
-                    hover:bg-gray-200
-                    dark:bg-gray-800 dark:text-gray-300
-                  "
-                >
-                  Cancel
-                </button>
-
-                <button
-                  onClick={handleSectionDelete}
-                  disabled={sectionBusy}
-                  className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
-                >
-                  {sectionBusy ? "Deleting..." : "Confirm Delete"}
-                </button>
-              </div>
-            </div>
-          </div>
+          <ConfirmDelete title="Delete Section?" confirm="Confirm Delete" working="Deleting..." busy={sectionBusy} onClose={() => setSectionToDelete(null)} onConfirm={() => void handleSectionDelete()}>
+              <p>This will permanently delete “{sectionToDelete.title}”. This action cannot be undone.</p>
+            </ConfirmDelete>
         )}
 
       </div>
     </CompanyLayout>
-  );
-}
-
-function Info({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}): JSX.Element {
-  return (
-    <div>
-      <p className="text-gray-500 dark:text-gray-400">{label}</p>
-      <p className="text-gray-900 dark:text-white font-medium mt-1">
-        {value}
-      </p>
-    </div>
   );
 }

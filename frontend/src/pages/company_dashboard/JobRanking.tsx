@@ -1,6 +1,7 @@
 // RecruitO ranking
 import { useState } from "react";
 import { api } from "../../lib/api";
+import { button, field, panel } from "../../components/system/styles";
 
 type Applicant = { application_id: number; name: string };
 type Result = Applicant & {
@@ -32,18 +33,18 @@ export default function JobRanking({ jobId }: { jobId: number }) {
     }
   }
   return (
-    <section className="mx-auto my-6 max-w-6xl rounded-2xl border border-gray-200 bg-white p-5 text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
+    <section className={panel + " p-5"}>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold">Applicant ranking</h2>
-          <p className="text-sm opacity-80">Review all applicants. Ranking never changes an application status.</p>
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Applicant ranking</h2>
+          <p className="mt-1 text-sm text-soft">Review all applicants. Ranking never changes an application status.</p>
         </div>
         <button type="button" disabled={busy} onClick={run}
-          className="rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white disabled:opacity-50">
+          className={button.primary}>
           {busy ? "Comparing applicants…" : "Rank applicants"}
         </button>
       </div>
-      {error && <p role="alert">Could not save a ranking. Check your access or try again.</p>}
+      {error && <p role="alert" className="mt-3 text-sm text-bad">Could not save a ranking. Check your access or try again.</p>}
       {data && <div aria-live="polite" className="mt-5 space-y-4 text-sm">
         <p className="font-semibold">{data.model} · {data.version.slice(0, 12)} · {data.items.length} results</p>
         {data.warning && <p>{data.warning}</p>}
@@ -52,9 +53,9 @@ export default function JobRanking({ jobId }: { jobId: number }) {
           {" "}Unlisted skills may still be present. Job-specific assessment evidence is unavailable.</p>
         {!!data.manual.length && <p>Manual review needed before shortlisting (no usable application-time evidence) · {data.manual.map(x => x.name).join(", ")}</p>}
         {!!data.items.length && <input type="search" placeholder="Filter by applicant name" aria-label="Filter by applicant name"
-          value={query} onChange={e => setQuery(e.target.value)} className="w-full rounded-lg border bg-transparent p-2" />}
+          value={query} onChange={e => setQuery(e.target.value)} className={field} />}
         {data.items.filter(x => x.name.toLowerCase().includes(query.toLowerCase())).map(x =>
-          <article key={x.application_id} className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+          <article key={x.application_id} className="rounded-lg border border-line p-4">
             <div className="flex flex-wrap justify-between gap-2 font-semibold">
               <span>{x.rank ? "#" + x.rank : "Manual review"} · {x.name} · Application {x.application_id}</span>
               <span>{x.score == null ? "Unscored" : data.model === "ATS" ? x.score + "/100" : x.score.toFixed(3)}</span>

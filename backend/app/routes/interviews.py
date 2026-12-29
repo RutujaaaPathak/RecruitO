@@ -7,6 +7,7 @@ from app.deps import get_db, get_company_for_user, require_company_approved
 from app.auth import get_current_user, RoleChecker
 from app import models, schemas
 from app.services import scheduling as schedule
+from app.services.hiring import teams
 from app.services.notifications import create_notification
 
 router = APIRouter(prefix="/interviews", tags=["interviews"])
@@ -55,7 +56,7 @@ def _company_can_access(
         return False
     company = (
         db.query(models.Company)
-        .filter(models.Company.user_id == user.id)
+        .filter(teams.mine(db, user))
         .first()
     )
     if company is None:
@@ -102,7 +103,7 @@ def create_interview(
     """Company schedules an interview for a candidate's application."""
     company = (
         db.query(models.Company)
-        .filter(models.Company.user_id == current_user.id)
+        .filter(teams.mine(db, current_user))
         .first()
     )
     if company is not None:
@@ -122,7 +123,9 @@ def create_interview(
             detail="You do not have permission to schedule interviews for this application",
         )
 
-    schedule.lock(db,current_user.id,application.user_id)
+    # Calendars and the interview policy belong to the company owner.
+    owner=teams.account(db,current_user)
+    schedule.lock(db,owner.id,application.user_id)
     db.refresh(application,with_for_update=True)
     digest=schedule.fingerprint(payload.model_dump(mode="json"))
     prior=schedule.replay(db,current_user.id,payload.request_key,digest)
@@ -132,8 +135,8 @@ def create_interview(
     if any(row.status!="cancelled" for row in existing):
         raise HTTPException(409,"An interview already exists for this application")
     start=schedule.utc(payload.scheduled_at)
-    policy=settings.interview_policy(current_user)
-    schedule.check(db,application,current_user.id,start,policy["duration"],manual=True)
+    policy=settings.interview_policy(owner)
+    schedule.check(db,application,owner.id,start,policy["duration"],manual=True)
 
     interview = models.Interview(
         application_id=application.id,
@@ -183,7 +186,7 @@ def list_interviews(
     if current_user.role == models.RoleEnum.company:
         company = (
             db.query(models.Company)
-            .filter(models.Company.user_id == current_user.id)
+            .filter(teams.mine(db, current_user))
             .first()
         )
         if company is None:

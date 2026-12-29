@@ -1,0 +1,16 @@
+# Only what a code worker imports. No model, AI, OCR or PDF packages. Versions follow requirements.txt.
+celery==5.7.0
+redis==8.2.1
+fastapi==0.170.1
+httpx==0.28.1
+numpy==2.5.2
+pgvector==0.3.6
+psycopg2-binary==2.9.10
+pydantic[email]==2.10.4
+python-dotenv==1.2.5
+python-multipart==0.0.37
+sqlalchemy==2.0.36
+# Serves app/execution/runner.py.
+uvicorn==0.58.0
+# Imported by Celery's transport, but not listed by it.
+packaging==26.3

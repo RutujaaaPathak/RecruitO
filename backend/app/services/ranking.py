@@ -14,7 +14,7 @@ from app.services.skill_gap import analyze_skill_gap
 
 FEATURES = ["required skills", "semantic similarity", "project evidence",
             "certification evidence", "relevant experience"]
-SCHEMA = "evidence-v3/" + sem.DEFAULT_MODEL
+SCHEMA = "evidence-v4/" + sem.DEFAULT_MODEL
 
 
 # Only explicit fields. Never guess a demographic group from a name or a photo.
@@ -153,7 +153,7 @@ def predict(model, x):
 
 def rank(rows, provider=active_model):
     if not rows:
-        return [], "ATS", "ats-evidence-v3", None
+        return [], "ATS", "ats-evidence-v4", None
     warning = None
     try:
         model, version = provider()
@@ -170,7 +170,7 @@ def rank(rows, provider=active_model):
             model, warning = None, "Prediction unavailable. Showing ATS scores from filtered evidence."
     if not model:
         details = [evidence(r) for r in rows]
-        version = "ats-evidence-v3"
+        version = "ats-evidence-v4"
     output = []
     for i, (r, d) in enumerate(zip(rows, details)):
         values = d.pop("values")

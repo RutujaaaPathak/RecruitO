@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import TestBuilder from "./TestBuilder";
-import { useNavigate } from "react-router-dom";
-import { BrainCircuit, ClipboardList, FileText, Plus, Search, X } from "lucide-react";
+import { Link } from "react-router-dom";
+import { BrainCircuit, ChevronRight, FileText, Plus, Search, Sparkles, X } from "lucide-react";
 import CompanyLayout from "./CompanyLayout";
 import {
   Assessment,
@@ -16,6 +16,9 @@ import {
   resumeSimpleAssessmentJob,
 } from "../../lib/assessments";
 import { api } from "../../lib/api";
+import { EmptyState, Notice, PageHeader, Panel } from "../../components/system";
+import { Modal } from "../../components/system/Modal";
+import { badge, button, field  } from "../../components/system/styles";
 
 interface ApplicationOut {
   user_id: number;
@@ -63,13 +66,7 @@ function toUtcNaiveString(date: string, time: string): string {
   return new Date(`${date}T${time}`).toISOString().slice(0, 19);
 }
 
-const inputClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const inputClass = field;
 
 interface TrackedSimpleJob {
   jobId: number;
@@ -128,11 +125,11 @@ function SimpleJobProgressCard({
   );
 
   return (
-    <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+    <div className="rounded-xl border border-line bg-surface p-5 space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="font-semibold text-gray-900 dark:text-white">{job.title}</p>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
+          <p className="font-semibold text-ink">{job.title}</p>
+          <p className="text-xs text-soft">
             {job.questionCount} questions · {job.candidateCount} candidate
             {job.candidateCount === 1 ? "" : "s"} · {simpleJobLabel(job.status, job.stage)}
           </p>
@@ -141,7 +138,7 @@ function SimpleJobProgressCard({
           <button
             onClick={() => onDismiss(job.jobId)}
             aria-label="Dismiss job"
-            className="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+            className="text-faint hover:text-ink"
           >
             <X size={16} />
           </button>
@@ -157,17 +154,17 @@ function SimpleJobProgressCard({
               <span
                 className={`h-2.5 w-2.5 rounded-full ${
                   done
-                    ? "bg-green-500"
+                    ? "bg-good"
                     : active
-                      ? "bg-indigo-500 animate-pulse"
-                      : "bg-gray-300 dark:bg-gray-700"
+                      ? "bg-brand animate-pulse"
+                      : "bg-line-strong"
                 }`}
               />
               <span
                 className={
                   done || active
-                    ? "text-gray-900 dark:text-white"
-                    : "text-gray-500 dark:text-gray-400"
+                    ? "text-ink"
+                    : "text-soft"
                 }
               >
                 {step.label}
@@ -179,19 +176,19 @@ function SimpleJobProgressCard({
 
       {failed && (
         <div className="space-y-2">
-          <p className="text-sm text-red-600 dark:text-red-400">
+          <p className="text-sm text-bad">
             {job.error ?? "Generation failed. No assessment or assignments were created."}
           </p>
           <button
             onClick={() => onRetry(job.jobId)}
-            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium"
+            className={button.primary}
           >
             Retry generation
           </button>
         </div>
       )}
       {complete && (
-        <p className="text-sm text-green-600 dark:text-green-400">
+        <p className="text-sm text-good">
           Assessment published and candidates notified.
         </p>
       )}
@@ -200,7 +197,6 @@ function SimpleJobProgressCard({
 }
 
 export default function Assessments() {
-  const navigate = useNavigate();
   const [builder, setBuilder] = useState(false);
 
   const [assessments, setAssessments] = useState<Assessment[]>([]);
@@ -462,55 +458,24 @@ export default function Assessments() {
 
   return (
     <CompanyLayout>
-      <div className="max-w-6xl mx-auto space-y-10">
-        <div className="flex items-center justify-between">
-          <h2 className="text-3xl font-bold text-gray-900 dark:text-white">
-            Assessments
-          </h2>
-        </div>
-
-        <div className="relative overflow-hidden rounded-3xl border border-indigo-200 bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600 p-8 text-white shadow-lg">
-          <div className="max-w-2xl">
-            <p className="text-sm font-medium text-indigo-100">
-              Company assessments
-            </p>
-            <h3 className="mt-2 text-2xl font-bold">
-              Create a hiring assessment
-            </h3>
-            <p className="mt-2 text-sm text-indigo-100">
-              Configure any of five rounds or use quick creation for AI-generated MCQs.
-            </p>
-          </div>
-          <button
-            onClick={()=>setBuilder(!builder)}
-            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 font-semibold text-indigo-700 shadow-md transition hover:bg-indigo-50"
-          >
-            <Plus size={18} />
-            {builder ? "Close builder" : "Create Test"}
-          </button>
-          <button className="mx-4 mt-4 underline" onClick={openCreate}>Quick MCQ test</button>
-        </div>
+      <div className="mx-auto max-w-7xl space-y-6">
+        <PageHeader title="Assessments" text="Build a test with up to five rounds, or let AI write a quick multiple-choice test.">
+          <button type="button" className={button.secondary} onClick={openCreate}><Sparkles size={16} aria-hidden />Quick MCQ test</button>
+          <button type="button" className={button.primary} aria-expanded={builder} onClick={() => setBuilder(!builder)}>{builder ? "Close builder" : <><Plus size={16} aria-hidden />Create Test</>}</button>
+        </PageHeader>
         {builder && <TestBuilder/>}
 
         {successMessage && (
-          <div className="flex items-center justify-between p-4 rounded-xl text-sm bg-green-500/10 border border-green-500/20 text-green-600 dark:text-green-400">
-            <span>{successMessage}</span>
-            <button
-              onClick={() => setSuccessMessage(null)}
-              aria-label="Dismiss message"
-            >
-              <X size={16} />
-            </button>
-          </div>
+          <Notice tone="good" onDismiss={() => setSuccessMessage(null)} dismissLabel="Dismiss message">{successMessage}</Notice>
         )}
 
         {trackedJobs.length > 0 && (
           <section className="space-y-4">
             <div>
-              <h3 className="text-xl font-semibold text-gray-900 dark:text-white">
+              <h3 className="text-[15px] font-semibold tracking-[-0.01em]">
                 Generation progress
               </h3>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
+              <p className="text-sm text-soft">
                 These jobs survive navigation and page reloads.
               </p>
             </div>
@@ -528,146 +493,77 @@ export default function Assessments() {
         )}
 
         {loading && (
-          <p className="text-gray-500 dark:text-gray-400">
+          <p className="text-soft">
             Loading assessments...
           </p>
         )}
 
         {!loading && error && (
-          <div className="p-4 rounded-xl text-sm bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400">
-            {error}
-          </div>
+          <Notice tone="bad">{error}</Notice>
         )}
 
         {!loading && !error && assessments.length === 0 && (
-          <p className="text-gray-500 dark:text-gray-400">
-            No assessments yet. Create your first assessment.
-          </p>
+          <EmptyState title="No assessments yet.">Create your first assessment.</EmptyState>
         )}
 
         {!loading && !error && assessments.length > 0 && (
-          <div className="grid md:grid-cols-2 gap-6">
-            {assessments.map((assessment) => (
-              <div
-                key={assessment.id}
-                onClick={() =>
-                  navigate(`/company/assessments/${assessment.id}`)
-                }
-                className="
-                  bg-white dark:bg-gray-900
-                  border border-gray-200 dark:border-gray-800
-                  rounded-2xl p-6 cursor-pointer
-                  hover:border-indigo-500 hover:shadow-lg
-                  transition-all
-                "
-              >
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <ClipboardList className="text-indigo-500 dark:text-indigo-400" />
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-                      {assessment.title}
-                    </h3>
-                  </div>
-
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-medium capitalize ${assessmentStatusBadgeClass(
-                      assessment.status
-                    )}`}
-                  >
-                    {assessment.status}
-                  </span>
-                </div>
-
-                <div className="space-y-1 text-sm text-gray-600 dark:text-gray-400">
-                  <p>
-                    Duration:
-                    <span className="text-gray-900 dark:text-white font-medium ml-2">
-                      {assessment.duration_minutes != null
-                        ? `${assessment.duration_minutes} minutes`
-                        : "Not set"}
-                    </span>
-                  </p>
-                  <p>
-                    Window:
-                    <span className="text-gray-900 dark:text-white font-medium ml-2">
-                      {formatDateTime(assessment.starts_at)} —{" "}
-                      {formatDateTime(assessment.ends_at)}
-                    </span>
-                  </p>
-                  <p>
-                    Created:
-                    <span className="text-gray-900 dark:text-white font-medium ml-2">
-                      {formatDateTime(assessment.created_at)}
-                    </span>
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {assessments.map((assessment) => (
+                <li key={assessment.id}>
+                  <Link to={`/company/assessments/${assessment.id}`} className="rc-focus flex items-center gap-4 px-5 py-4 transition-colors hover:bg-sunken/60">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><h2 className="font-medium [overflow-wrap:anywhere]">{assessment.title}</h2><span className={`${badge} capitalize ${assessmentStatusBadgeClass(assessment.status)}`}>{assessment.status}</span></div>
+                      <span className="mt-1.5 flex flex-wrap gap-x-5 gap-y-0.5 text-sm text-soft">
+                        <span>{assessment.duration_minutes != null ? `${assessment.duration_minutes} minutes` : "No time limit"}</span>
+                        <span>{assessment.starts_at && assessment.ends_at ? `Open ${formatDateTime(assessment.starts_at)} to ${formatDateTime(assessment.ends_at)}` : assessment.starts_at ? `Opens ${formatDateTime(assessment.starts_at)}` : assessment.ends_at ? `Closes ${formatDateTime(assessment.ends_at)}` : "No opening or closing time"}</span>
+                        <span className="text-faint">Created {formatDateTime(assessment.created_at)}</span>
+                      </span>
+                    </div>
+                    <ChevronRight size={16} aria-hidden className="shrink-0 text-faint" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Panel>
         )}
 
         {showCreate && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="
-              bg-white dark:bg-gray-900
-              w-full max-w-2xl max-h-[90vh] overflow-y-auto
-              rounded-2xl p-6
-              border border-gray-200 dark:border-gray-800
-              shadow-xl space-y-5
-            ">
-              <div className="flex justify-between items-center">
-                <div>
-                  <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-                    Create Test
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Step {step} of 2 — {step === 1 ? "Test details" : "Assign candidates"}
-                  </p>
-                </div>
-                <button
-                  onClick={closeCreate}
-                  disabled={creating}
-                  aria-label="Close dialog"
-                  className="disabled:opacity-40"
-                >
-                  <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-                </button>
-              </div>
-
+          <Modal title="Create Test" text={`Step ${step} of 2: ${step === 1 ? "Test details" : "Assign candidates"}`} size="lg" busy={creating} onClose={closeCreate}>
               {step === 1 && (
                 <>
                   <div className="grid md:grid-cols-2 gap-4">
                     <button
                       type="button"
                       onClick={() => setSelectedType("aptitude")}
-                      className={`p-5 rounded-xl border text-left transition ${
+                      className={`p-5 rounded-lg border text-left transition ${
                         selectedType === "aptitude"
-                          ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20"
-                          : "border-gray-200 dark:border-gray-800 hover:border-indigo-400"
+                          ? "border-brand bg-brand-tint"
+                          : "border-line hover:border-line-strong"
                       }`}
                     >
-                      <BrainCircuit className="text-indigo-500 mb-3" />
-                      <h4 className="font-semibold text-gray-900 dark:text-white">
+                      <BrainCircuit className="text-brand-ink mb-3" />
+                      <h4 className="font-semibold text-ink">
                         Aptitude
                       </h4>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                      <p className="text-xs text-soft mt-1">
                         Quantitative, logical, and verbal MCQs.
                       </p>
                     </button>
                     <button
                       type="button"
                       onClick={() => setSelectedType("technical_mcq")}
-                      className={`p-5 rounded-xl border text-left transition ${
+                      className={`p-5 rounded-lg border text-left transition ${
                         selectedType === "technical_mcq"
-                          ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20"
-                          : "border-gray-200 dark:border-gray-800 hover:border-indigo-400"
+                          ? "border-brand bg-brand-tint"
+                          : "border-line hover:border-line-strong"
                       }`}
                     >
-                      <FileText className="text-indigo-500 mb-3" />
-                      <h4 className="font-semibold text-gray-900 dark:text-white">
+                      <FileText className="text-brand-ink mb-3" />
+                      <h4 className="font-semibold text-ink">
                         Technical MCQ
                       </h4>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                      <p className="text-xs text-soft mt-1">
                         Programming, data structures, SQL, and systems.
                       </p>
                     </button>
@@ -675,7 +571,7 @@ export default function Assessments() {
 
                   <div className="space-y-4">
                     <label className="block space-y-2">
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                      <span className="text-sm font-medium text-ink">
                         Test title
                       </span>
                       <input
@@ -688,7 +584,7 @@ export default function Assessments() {
                     </label>
 
                     <label className="block space-y-2">
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                      <span className="text-sm font-medium text-ink">
                         Number of questions
                       </span>
                       <input
@@ -705,7 +601,7 @@ export default function Assessments() {
 
                     <div className="grid md:grid-cols-2 gap-4">
                       <label className="block space-y-2">
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        <span className="text-sm font-medium text-ink">
                           Test date
                         </span>
                         <input
@@ -716,7 +612,7 @@ export default function Assessments() {
                         />
                       </label>
                       <label className="block space-y-2">
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        <span className="text-sm font-medium text-ink">
                           Test time
                         </span>
                         <input
@@ -731,7 +627,7 @@ export default function Assessments() {
 
                   <button
                     onClick={handleContinue}
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-medium transition"
+                    className={button.primary + " w-full"}
                   >
                     Continue to candidates
                   </button>
@@ -743,7 +639,7 @@ export default function Assessments() {
                   <div className="relative">
                     <Search
                       size={16}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-gray-500 pointer-events-none"
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none"
                     />
                     <input
                       type="text"
@@ -754,48 +650,48 @@ export default function Assessments() {
                     />
                   </div>
 
-                  <div className="max-h-72 overflow-y-auto rounded-xl border border-gray-200 dark:border-gray-800 divide-y divide-gray-200 dark:divide-gray-800">
+                  <div className="max-h-72 overflow-y-auto rounded-lg border border-line divide-y divide-line">
                     {candidatesLoading ? (
-                      <p className="p-4 text-sm text-gray-500 dark:text-gray-400">
+                      <p className="p-4 text-sm text-soft">
                         Loading candidates...
                       </p>
                     ) : filteredCandidates.length === 0 ? (
-                      <p className="p-4 text-sm text-gray-500 dark:text-gray-400">
+                      <p className="p-4 text-sm text-soft">
                         No candidates found. Candidates appear once they apply to
                         your jobs.
                       </p>
                     ) : (
                       <>
-                        <label className="flex items-center gap-3 p-3 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer">
+                        <label className="flex items-center gap-3 p-3 hover:bg-sunken/60 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={allVisibleSelected}
                             onChange={toggleAllVisible}
-                            className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
+                            className="h-4 w-4 shrink-0 accent-brand"
                           />
-                          <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          <span className="text-sm font-medium text-ink">
                             Select all {filteredCandidates.length} shown
                           </span>
                         </label>
                         {filteredCandidates.map((candidate) => (
                           <label
                             key={candidate.user_id}
-                            className="flex items-start gap-3 p-3 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer"
+                            className="flex items-start gap-3 p-3 hover:bg-sunken/60 cursor-pointer"
                           >
                             <input
                               type="checkbox"
                               checked={selectedIds.has(candidate.user_id)}
                               onChange={() => toggleCandidate(candidate.user_id)}
-                              className="mt-1 h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
+                              className="mt-1 h-4 w-4 shrink-0 accent-brand"
                             />
                             <span className="min-w-0">
-                              <span className="block text-sm font-medium text-gray-900 dark:text-white">
+                              <span className="block text-sm font-medium text-ink">
                                 {candidate.name}
                               </span>
-                              <span className="block text-xs text-gray-500 dark:text-gray-400">
+                              <span className="block text-xs text-soft">
                                 {candidate.email}
                               </span>
-                              <span className="block text-xs text-gray-500 dark:text-gray-400">
+                              <span className="block text-xs text-soft">
                                 {candidate.jobTitle}
                               </span>
                             </span>
@@ -812,11 +708,11 @@ export default function Assessments() {
                         setFormError(null);
                       }}
                       disabled={creating}
-                      className="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition disabled:opacity-60"
+                      className={button.secondary}
                     >
                       Back
                     </button>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">
+                    <p className="text-sm text-soft">
                       {selectedIds.size} selected
                     </p>
                   </div>
@@ -824,7 +720,7 @@ export default function Assessments() {
                   <button
                     onClick={handleCreate}
                     disabled={creating || selectedIds.size === 0}
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-medium transition disabled:opacity-60"
+                    className={button.primary + " w-full"}
                   >
                     {creating
                       ? "Requesting generation..."
@@ -834,12 +730,11 @@ export default function Assessments() {
               )}
 
               {formError && (
-                <p className="text-sm text-red-600 dark:text-red-400 text-center">
+                <p className="text-sm text-bad text-center">
                   {formError}
                 </p>
               )}
-            </div>
-          </div>
+          </Modal>
         )}
       </div>
     </CompanyLayout>

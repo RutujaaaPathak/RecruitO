@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app import models
+from app.services.hiring import teams
 
 
 def get_db():
@@ -39,7 +40,7 @@ def get_company_for_user(db: Session, user: models.User) -> models.Company:
             detail="Only company accounts have a company profile",
         )
     company = (
-        db.query(models.Company).filter(models.Company.user_id == user.id).first()
+        db.query(models.Company).filter(teams.mine(db, user)).first()
     )
     if company is None:
         raise HTTPException(

@@ -14,6 +14,7 @@ from app.utils import verify_password
 from app.auth import get_current_user, RoleChecker
 from app import models, schemas
 from app.services.notifications import create_notification
+from app.services import deadlines
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -330,7 +331,7 @@ def moderate_job(job_id: int, remove: bool, current_user=Depends(admin_scoped),
         raise HTTPException(409, "Listing status changed. Refresh and try again.")
     if not remove:
         require_company_approved(job.company)
-        if job.deadline and job.deadline < datetime.utcnow().date():
+        if deadlines.passed(db, job):
             raise HTTPException(409, "The company must update its expired deadline first.")
     job.status = models.JobStatusEnum.closed if remove else models.JobStatusEnum.open
     audit(db, current_user, "job", job.id, "removed" if remove else "restored")

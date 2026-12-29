@@ -4,7 +4,7 @@ The reports summarize performance within a limited set of scored tasks. The conf
 
 ## Report boundaries
 
-- Candidate Profile calls GET /profile/skill-verification. Authentication supplies the user ID. The report considers the current profile, latest parsed resume and that user's completed practice only.
+- Candidate Profile calls GET /profile/skill-verification. Authentication supplies the user ID. The report considers the current profile, default resume version (or the latest upload) and that user's completed practice only.
 - Company Applicant Details calls GET /jobs/{job_id}/applications/{application_id}/skill-verification. The company must be approved and own the job. The application must belong to that job, must not be withdrawn and must reference a visible, active candidate. Claims come from the shared profile and most recent available resume uploaded by application time. Skills are limited to recognized job skills, with the description as fallback.
 - Only submitted, frozen assignments issued to that applicant by that company contribute to the company report. Assignments are company-scoped and may cover other jobs at that employer. No private practice data contributes, even indirectly. No recruiter scores feed the private report. Never compare the two confidence values as though they were calculated from identical evidence.
 - No raw answers, transcripts, test cases, resume snippets, employer notes or candidate identifiers are returned. The reports use no-store. They reconstruct dated evidence per request, using the current claim set. Refresh after a new completion. There is no separate ledger of past confidence values, no copy of deleted evidence and no model inference.
@@ -44,3 +44,7 @@ From backend, run `.\venv\Scripts\python.exe -B qa_recruitment_data.py --skill-c
 Both report routes use a read-only PostgreSQL repeatable-read transaction scoped to the request. An in-flight request can finish with the snapshot it authorized against. A new request after a committed revocation must deny access. These tests measure single-host HTTP performance and consistency, without testing multi-host networking or replica lag.
 
 For PostgreSQL the test supports SKILL_TEMP_PG=isolated only with a fresh empty loopback database named postgres owned by testonly. Never point the test at a working database. No migration or real mail is required.
+
+## Practical evidence
+
+Projects, repositories and vivas are kept in a separate private report that reads this one and never changes its scores. See [GITHUB_SKILL_VERIFICATION.md](../GITHUB_SKILL_VERIFICATION.md).

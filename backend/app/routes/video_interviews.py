@@ -3,7 +3,7 @@ from fastapi import UploadFile, APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.deps import get_db
-from app.services import voice_interview
+from app.services import practice_interview, voice_interview
 from app.auth import RoleChecker
 from app import models, schemas
 from app.services.video_interview import (
@@ -112,6 +112,11 @@ def _answered_count(session: models.VideoInterview) -> int:
 # Serialization helpers
 # ---------------------------------------------------------------------------
 
+def _total(session) -> int:
+    """Chosen by the candidate. Former sessions use the server setting."""
+    return len(_questions(session)) if getattr(session, "focus", None) else max_questions()
+
+
 def _job_label(session: models.VideoInterview) -> tuple:
     application = session.application
     job = application.job if application is not None else None
@@ -153,6 +158,7 @@ def _detail(session: models.VideoInterview) -> schemas.VideoInterviewDetailOut:
     return schemas.VideoInterviewDetailOut(
         id=session.id,
         application_id=session.application_id,
+        focus=getattr(session, "focus", None),
         user_id=session.user_id,
         interview_type=getattr(session, "interview_type", None) or "technical",
         job_title=job_title,
@@ -160,7 +166,7 @@ def _detail(session: models.VideoInterview) -> schemas.VideoInterviewDetailOut:
         status=session.status,
         camera_enabled=bool(session.camera_enabled),
         microphone_enabled=bool(session.microphone_enabled),
-        max_questions=max_questions(),
+        max_questions=_total(session),
         answered_count=_answered_count(session),
         current_question=_question_out(current) if current else None,
         answered=[_answered_out(q) for q in _answered(session)],
@@ -184,6 +190,7 @@ def _list_out(session: models.VideoInterview) -> schemas.VideoInterviewListOut:
     return schemas.VideoInterviewListOut(
         id=session.id,
         application_id=session.application_id,
+        focus=getattr(session, "focus", None),
         interview_type=getattr(session, "interview_type", None) or "technical",
         job_title=job_title,
         company_name=company_name,
@@ -218,6 +225,51 @@ def _ensure_live(session: models.VideoInterview) -> None:
 # Start a video interview session
 # ---------------------------------------------------------------------------
 
+def _resume_text(db, user) -> str:
+    resume = (db.query(models.Resume).filter(models.Resume.user_id == user.id)
+              .order_by(models.Resume.uploaded_at.desc()).first())
+    return (resume.parsed_text or "") if resume else ""
+
+
+@router.get("/options")
+def practice_options(current_user: models.User = Depends(candidate_only), db: Session = Depends(get_db)):
+    """The skills and HR sections this candidate can practice."""
+    return practice_interview.options(current_user.skills, _resume_text(db, current_user))
+
+
+def _start_practice(payload, user, db):
+    kind = payload.interview_type
+    # One open interview of each kind. The lock makes a double click wait.
+    db.query(models.User.id).filter(models.User.id == user.id).with_for_update().first()
+    mine = db.query(models.VideoInterview).filter(
+        models.VideoInterview.user_id == user.id, models.VideoInterview.interview_type == kind,
+        models.VideoInterview.application_id.is_(None))
+    if mine.filter(models.VideoInterview.status == models.AssessmentStatusEnum.in_progress).first():
+        raise HTTPException(409, "You have an unfinished interview of this kind. Continue it, or discard it to start a new one.")
+    asked = [q.question_text for s in mine.order_by(models.VideoInterview.created_at.desc()).limit(4) for q in s.questions]
+    try:
+        if kind == "hr":
+            rows = practice_interview.hr(payload.sections, payload.count, _resume_text(db, user), asked)
+            focus = dict(sections=list(dict.fromkeys(label for _, _, label in rows)))
+        else:
+            skills = practice_interview.skill_names(payload.skills)
+            rows = practice_interview.technical(skills, payload.level, payload.count, asked)
+            focus = dict(skills=skills, level=payload.level)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    session = models.VideoInterview(
+        user_id=user.id, status=models.AssessmentStatusEnum.in_progress, interview_type=kind,
+        focus=dict(focus, labels=[label for _, _, label in rows]),
+        camera_enabled=payload.camera_enabled, microphone_enabled=payload.microphone_enabled)
+    db.add(session)
+    db.flush()
+    for index, (category, result, _) in enumerate(rows):
+        db.add(build_question_row(None, index, category, result, None, video_interview_id=session.id))
+    db.commit()
+    db.refresh(session)
+    return _detail(session)
+
+
 @router.post("", response_model=schemas.VideoInterviewDetailOut, status_code=201)
 def start_video_interview(
     payload: schemas.VideoInterviewStartIn,
@@ -232,6 +284,8 @@ def start_video_interview(
     later. The first question of the chosen type is generated with the shared
     AI mock-interview engine and persisted against the session.
     """
+    if payload.application_id is None:
+        return _start_practice(payload, current_user, db)
     application = _owned_application(db, current_user, payload.application_id)
 
     db.refresh(application, with_for_update=True)
@@ -318,9 +372,24 @@ def transcribe_video_answer(
     return voice_interview.transcribe(current_user, session, question, question_id, audio, preview)
 
 
+def _context(db, user, session):
+    application = _owned_application(db, user, session.application_id) if session.application_id else None
+    ctx = resolve_interview_context(db, user, application, local_only=True)
+    if session.focus:
+        ctx.job_skills = list(session.focus.get("skills") or [])
+    return ctx
+
+
 def _finish(session, ctx):
     end_session(session)
-    report = round_report(ctx, build_qa_pairs(_answered(session)), session.interview_type or "technical")
+    answered = _answered(session)
+    pairs = build_qa_pairs(answered)
+    labels = (session.focus or {}).get("labels") or []
+    if labels:
+        # Scores per skill or HR section say more than the general categories.
+        for pair, q in zip(pairs, [q for q in answered if q.answer_text]):
+            pair["category"] = labels[q.question_index]
+    report = round_report(ctx, pairs, session.interview_type or "technical")
     apply_report(session, report)
 
 
@@ -351,8 +420,7 @@ def answer_video_interview_question(
             detail="There are no pending questions for this video interview",
         )
 
-    application = _owned_application(db, current_user, session.application_id)
-    ctx = resolve_interview_context(db, current_user, application, local_only=True)
+    ctx = _context(db, current_user, session)
 
     if payload.question_id is not None and payload.question_id != question.id:
         raise HTTPException(409, "Question already answered. Reload to resume.")
@@ -365,7 +433,7 @@ def answer_video_interview_question(
     apply_evaluation(question, answer, voice_interview.evaluate(ctx, question, answer, masked, kind, following))
 
     # Older sessions stored only the next question. Fill their missing tail once.
-    if _current_question(session) is None and _answered_count(session) < max_questions():
+    if not session.focus and _current_question(session) is None and _answered_count(session) < max_questions():
         plan = round_questions(ctx, kind, max_questions())
         for index in range(question.question_index + 1, len(plan)):
             category, result = plan[index]
@@ -412,8 +480,7 @@ def end_video_interview(
         db.refresh(session)
         return _detail(session)
 
-    application = _owned_application(db, current_user, session.application_id)
-    ctx = resolve_interview_context(db, current_user, application, local_only=True)
+    ctx = _context(db, current_user, session)
     _finish(session, ctx)
 
     db.commit()

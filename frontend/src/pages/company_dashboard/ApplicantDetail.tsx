@@ -2,15 +2,19 @@ import { Planner } from "../../components/InterviewSchedule";
 import SkillVerification from "../../components/SkillVerification";
 import { usePreferences, type CompanyPreferences } from "../../lib/usePreferences";
 import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useLocation, useParams, useNavigate } from "react-router-dom";
 import CompanyLayout from "./CompanyLayout";
-import { ArrowLeft } from "lucide-react";
 import { api } from "../../lib/api";
 import { ApiApplication, toUIApplicant } from "./applicantsData";
+import { useAccess } from "./hiring/shared";
+import { BackButton, ButtonLink, Notice, PageHeader, Panel, PanelHeader, Placeholder, Progress, Tag } from "../../components/system";
+import { button, chip, field, label, stateTone } from "../../components/system/styles";
 
 export default function ApplicantDetail(): JSX.Element {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { state } = useLocation() as { state: { list?: string } | null };   // The filters of the list this page was opened from.
+  const { access } = useAccess();
 
   const [app, setApp] = useState<ApiApplication | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -79,10 +83,12 @@ export default function ApplicantDetail(): JSX.Element {
     }
   };
 
+  const back = <BackButton onClick={() => navigate("/company/applicants" + (state?.list ?? ""))}>Back to Applicants</BackButton>;
+
   if (loading) {
     return (
       <CompanyLayout>
-        <div className="p-6 text-gray-900 dark:text-white">Loading...</div>
+        <div className="mx-auto max-w-7xl space-y-5">{back}<p role="status" className="sr-only">Loading...</p><Placeholder className="h-16 max-w-md" /><Placeholder className="h-72" /></div>
       </CompanyLayout>
     );
   }
@@ -90,213 +96,88 @@ export default function ApplicantDetail(): JSX.Element {
   if (error || !applicant || !app) {
     return (
       <CompanyLayout>
-        <div className="p-6 text-gray-900 dark:text-white">
-          {error || "Applicant not found."}
-        </div>
+        <div className="mx-auto max-w-7xl space-y-5">{back}<Notice tone="bad">{error || "Applicant not found."}</Notice></div>
       </CompanyLayout>
     );
   }
 
+  const stages = preferences.data?.preferences.stages;
   return (
     <CompanyLayout>
-      <div className="p-6 max-w-5xl mx-auto space-y-10 text-gray-900 dark:text-white">
-
-        {/* Back Button */}
-        <button
-          onClick={() => navigate(-1)}
-          className="flex items-center gap-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition"
-        >
-          <ArrowLeft size={18} />
-          Back to Applicants
-        </button>
-
-        {/* Candidate Header */}
-        <div>
-          <h2 className="text-3xl font-bold">
-            {applicant.name}
-          </h2>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">
-            Applied for {applicant.role}
-          </p>
-          <p className="text-gray-500 dark:text-gray-400 mt-1 text-sm">
-            {app.applicant_email || ""}
-            {app.applicant_phone ? ` • ${app.applicant_phone}` : ""}
-          </p>
+      <div className="mx-auto max-w-7xl space-y-6">
+        <div className="space-y-3">
+          {back}
+          <PageHeader title={applicant.name} text={`Applied for ${applicant.role}`}>
+            {access && <ButtonLink to={`/company/pipeline?application=${app.id}`}>Open hiring workspace</ButtonLink>}
+            {!showSchedule && <button type="button" onClick={() => setShowSchedule(true)} className={button.primary}>Schedule Interview</button>}
+          </PageHeader>
         </div>
 
-        {String(app.id)===id && <SkillVerification application={app}/>}
+        {scheduleMsg && <Notice tone={scheduleMsg.type === "success" ? "good" : "bad"}>{scheduleMsg.text}</Notice>}
 
-        {preferences.error && <button onClick={preferences.reload}>Retry loading hiring stages</button>}
-        {preferences.data && <div className="my-4 space-y-2">
-          <label>Internal hiring stage
-            <select className="block border border-slate-400 dark:bg-gray-900 p-2 rounded-lg" disabled={stageBusy}
-              value={app.hiring_stage || ""} onChange={e=>void setStage(e.target.value)}>
-              <option value="">Unassigned</option>
-              {app.hiring_stage && !preferences.data.preferences.stages.includes(app.hiring_stage) && <option>{app.hiring_stage}</option>}
-              {preferences.data.preferences.stages.map(stage=><option key={stage}>{stage}</option>)}
-            </select>
-          </label>
-          <p role="status">{stageNotice}</p>
-          <p>Interview duration {preferences.data.preferences.duration} minutes</p>
-        </div>}
-        <Planner key={app.id} application={app.id} done={()=>{
-          api.get<ApiApplication>("/applications/"+app.id).then(setApp).catch(()=>setError("Reload applicant to refresh status."));
-        }}/>
-        {/* Schedule Interview Button */}
-        {scheduleMsg && (
-          <div
-            className={`p-4 rounded-xl text-sm ${
-              scheduleMsg.type === "success"
-                ? "bg-green-500/10 border border-green-500/20 text-green-600 dark:text-green-400"
-                : "bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400"
-            }`}
-          >
-            {scheduleMsg.text}
-          </div>
-        )}
-
-        {!showSchedule ? (
-          <button
-            onClick={() => setShowSchedule(true)}
-            className="
-              bg-indigo-600 hover:bg-indigo-700
-              text-white px-6 py-3 rounded-xl
-              font-medium transition shadow-sm
-            "
-          >
-            Schedule Interview
-          </button>
-        ) : (
-          <form
-            onSubmit={handleScheduleInterview}
-            className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-8 shadow-sm space-y-6"
-          >
-            <h3 className="text-lg font-semibold">Schedule Interview</h3>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Date & Time
-              </label>
-              <input
-                type="datetime-local"
-                value={interviewDate}
-                onChange={(e) => setInterviewDate(e.target.value)}
-                required
-                className="
-                  w-full p-3 rounded-xl border
-                  bg-white text-gray-900
-                  dark:bg-gray-800 dark:text-white dark:border-gray-700
-                  focus:outline-none focus:ring-2 focus:ring-indigo-500
-                "
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Notes (optional)
-              </label>
-              <textarea
-                value={interviewNotes}
-                onChange={(e) => setInterviewNotes(e.target.value)}
-                placeholder="Meeting link, instructions, etc."
-                rows={3}
-                className="
-                  w-full p-3 rounded-xl border
-                  bg-white text-gray-900
-                  dark:bg-gray-800 dark:text-white dark:border-gray-700
-                  focus:outline-none focus:ring-2 focus:ring-indigo-500
-                "
-              />
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="submit"
-                disabled={scheduling}
-                className="
-                  flex-1 bg-indigo-600 hover:bg-indigo-700
-                  text-white py-3 rounded-xl
-                  font-medium transition disabled:opacity-50
-                "
-              >
-                {scheduling ? "Scheduling..." : "Confirm Schedule"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSchedule(false)}
-                className="
-                  px-6 py-3 rounded-xl border
-                  border-gray-300 dark:border-gray-700
-                  text-gray-600 dark:text-gray-400
-                  hover:bg-gray-50 dark:hover:bg-gray-800
-                  transition
-                "
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Match Score Card */}
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-8 shadow-sm">
-          <h3 className="text-lg font-semibold mb-6">
-            Match Score
-          </h3>
-
-          <div className="flex items-center justify-between mb-5">
-            <div
-              className={`text-5xl font-bold ${
-                applicant.match >= 80
-                  ? "text-green-500"
-                  : applicant.match >= 60
-                  ? "text-yellow-500"
-                  : "text-red-500"
-              }`}
-            >
-              {applicant.match}%
-            </div>
-
-            <span className="px-4 py-2 rounded-full bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-400 text-sm font-medium capitalize">
-              {applicant.status}
-            </span>
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="min-w-0 space-y-6">
+            {showSchedule && (
+              <Panel aria-labelledby="schedule">
+                <PanelHeader id="schedule" title="Schedule Interview" />
+                <form onSubmit={handleScheduleInterview} className="space-y-4 px-5 pb-5 pt-2">
+                  <label className="block"><span className={label}>Date &amp; Time</span>
+                    <input type="datetime-local" value={interviewDate} onChange={(e) => setInterviewDate(e.target.value)} required className={field} /></label>
+                  <label className="block"><span className={label}>Notes (optional)</span>
+                    <textarea value={interviewNotes} onChange={(e) => setInterviewNotes(e.target.value)} placeholder="Meeting link, instructions, etc." rows={3} className={field} /></label>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="submit" disabled={scheduling} className={button.primary}>{scheduling ? "Scheduling..." : "Confirm Schedule"}</button>
+                    <button type="button" onClick={() => setShowSchedule(false)} className={button.secondary}>Cancel</button>
+                  </div>
+                </form>
+              </Panel>
+            )}
+            {String(app.id)===id && <SkillVerification application={app}/>}
+            <Planner key={app.id} application={app.id} done={()=>{
+              api.get<ApiApplication>("/applications/"+app.id).then(setApp).catch(()=>setError("Reload applicant to refresh status."));
+            }}/>
           </div>
 
-          <div className="w-full bg-gray-200 dark:bg-gray-800 rounded-full h-4">
-            <div
-              className={`h-4 rounded-full transition-all duration-700 ${
-                applicant.match >= 80
-                  ? "bg-green-500"
-                  : applicant.match >= 60
-                  ? "bg-yellow-500"
-                  : "bg-red-500"
-              }`}
-              style={{ width: `${applicant.match}%` }}
-            />
+          <div className="space-y-6">
+            <Panel aria-labelledby="match">
+              <PanelHeader id="match" title="Match Score"><Tag tone={stateTone[applicant.status]}><span className="capitalize">{applicant.status}</span></Tag></PanelHeader>
+              <div className="space-y-3 px-5 pb-5 pt-2">
+                {applicant.match === null ? <p className="text-sm text-soft">This resume was not scored.</p> : <>
+                  <p className="text-[28px] font-semibold leading-none tracking-[-0.03em] tabular-nums">{applicant.match}%</p>
+                  <Progress value={applicant.match} label="Match score" />
+                  <p className="text-sm text-faint">How closely the resume fits the job text. It does not predict a hiring result.</p></>}
+              </div>
+            </Panel>
+            {(app.applicant_email || app.applicant_phone) && (
+              <Panel aria-labelledby="contact">
+                <PanelHeader id="contact" title="Contact" />
+                <div className="space-y-1 px-5 pb-5 pt-1 text-sm text-soft [overflow-wrap:anywhere]">{app.applicant_email && <p>{app.applicant_email}</p>}{app.applicant_phone && <p>{app.applicant_phone}</p>}</div>
+              </Panel>
+            )}
+            <Panel aria-labelledby="stage">
+              <PanelHeader id="stage" title="Internal hiring stage" />
+              <div className="space-y-3 px-5 pb-5 pt-2 text-sm">
+                {preferences.error && <button type="button" className={button.secondary} onClick={preferences.reload}>Retry loading hiring stages</button>}
+                {!stages && !preferences.error && <Placeholder className="h-9" />}
+                {stages && preferences.data && <>
+                  <select aria-label="Internal hiring stage" className={field} disabled={stageBusy} value={app.hiring_stage || ""} onChange={e=>void setStage(e.target.value)}>
+                    <option value="">Unassigned</option>
+                    {app.hiring_stage && !stages.includes(app.hiring_stage) && <option>{app.hiring_stage}</option>}
+                    {stages.map(stage=><option key={stage}>{stage}</option>)}
+                  </select>
+                  <p role="status" className="text-soft empty:hidden">{stageNotice}</p>
+                  <p className="text-faint">Interview duration {preferences.data.preferences.duration} minutes</p>
+                </>}
+              </div>
+            </Panel>
+            <Panel aria-labelledby="skills">
+              <PanelHeader id="skills" title="Candidate Skills" />
+              <div className="flex flex-wrap gap-1.5 px-5 pb-5 pt-2">
+                {app.applicant_skills?.length ? app.applicant_skills.map((skill, i) => <span key={i} className={chip}>{skill}</span>)
+                  : <p className="text-sm text-soft">No skills listed on the candidate profile.</p>}
+              </div>
+            </Panel>
           </div>
-        </div>
-
-        {/* Candidate Skills */}
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-8 shadow-sm">
-          <h3 className="text-lg font-semibold mb-4">
-            Candidate Skills
-          </h3>
-          {app.applicant_skills && app.applicant_skills.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {app.applicant_skills.map((skill, i) => (
-                <span
-                  key={i}
-                  className="px-3 py-1 rounded-full bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-400 text-sm"
-                >
-                  {skill}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              No skills listed on the candidate profile.
-            </p>
-          )}
         </div>
       </div>
     </CompanyLayout>

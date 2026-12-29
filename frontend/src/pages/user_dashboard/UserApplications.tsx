@@ -1,566 +1,93 @@
-import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { apiDate } from "@/lib/datetime";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { ChevronDown } from "lucide-react";
+import { ButtonLink, EmptyState, Initials, Notice, PageHeader, Panel, Placeholder, Tag, TextLink } from "../../components/system";
+import { button, control, stateTone } from "../../components/system/styles";
 import { api } from "../../lib/api";
+import { cn } from "@/lib/utils";
+import { verdict, type Match, type Meaning } from "./applications/match";
+import { Recommendations } from "./applications/Recommendations";
+import { Scores, SkillChips, SkillProof } from "./applications/Scores";
+import { Timeline } from "./hiring/Timeline";
+import { Submission } from "./resume/Submission";
 
-interface ApplicationData {
-  id: number;
-  job_id: number;
-  status: string;
-  match_score: number | null;
-  created_at: string;
-  job_title: string | null;
-  company_name: string | null;
-}
+type Application = { id: number; status: string; created_at: string; job_title: string | null; company_name: string | null };
+const sorts = { newest: "Newest first", ats: "Highest ATS score", meaning: "Highest semantic match" };
+const byId = <T extends { application_id: number }>(rows: T[]) => Object.fromEntries(rows.map(r => [r.application_id, r])) as Record<number, T>;
+const nice = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-interface SkillGapItem {
-  skill: string;
-  recommendation: string;
-}
-
-interface SkillGapReport {
-  application_id: number;
-  job_id: number;
-  job_title: string | null;
-  company_name: string | null;
-  required_skills: string[];
-  matched_skills: string[];
-  missing_skills: SkillGapItem[];
-  matched_count: number;
-  missing_count: number;
-  coverage_percent: number;
-  summary: string;
-}
-
-interface SemanticMatchData {
-  application_id: number;
-  job_id: number;
-  job_title: string | null;
-  company_name: string | null;
-  candidate_name: string | null;
-  match_score: number | null;
-  semantic_score: number | null;
-  cosine_similarity: number | null;
-  embedding_model: string | null;
-  used_fallback: boolean;
-  explanation: string | null;
-}
-
-interface SkillLearningPriority {
-  skill: string;
-  reason: string;
-  priority: "high" | "medium" | "low";
-}
-
-interface LearningStep {
-  step: string;
-  detail: string;
-}
-
-interface ProjectIdea {
-  title: string;
-  description: string;
-}
-
-interface CareerRecommendations {
-  application_id: number;
-  job_id: number;
-  job_title: string | null;
-  company_name: string | null;
-  ats_score: number | null;
-  semantic_score: number | null;
-  matched_skills: string[];
-  missing_skills: string[];
-  summary: string;
-  priority_skills: SkillLearningPriority[];
-  learning_path: LearningStep[];
-  project_ideas: ProjectIdea[];
-  resume_improvements: string[];
-  generated_by: "llm" | "fallback";
-  notice: string | null;
+function Card({ app, match, matchFailed, meaning, meaningState, start, changed }: { app: Application; match?: Match; matchFailed: boolean; meaning?: Meaning; meaningState: "waiting" | "ready" | "failed"; start: boolean; changed: (status: string) => void }) {
+  const [open, setOpen] = useState(start);
+  const body = `application-${app.id}`;
+  return <Panel aria-labelledby={`${body}-title`} className="p-5 sm:p-6">
+    <div className="flex items-start gap-3.5">
+      <Initials name={app.company_name || "Company"} className="size-10 rounded-lg" />
+      <div className="min-w-0 flex-1"><h2 id={`${body}-title`} className="text-[17px] font-semibold leading-snug [overflow-wrap:anywhere]">{app.job_title || "Role"}</h2>
+        <p className="mt-0.5 text-sm text-soft [overflow-wrap:anywhere]">{app.company_name || "Company"} · Applied {apiDate(app.created_at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</p></div>
+      <Tag tone={stateTone[app.status] ?? "neutral"}>{nice(app.status)}</Tag>
+    </div>
+    <div className="mt-5 space-y-5">
+      {matchFailed ? <p className="text-sm text-soft">The scores could not be loaded. Your application is not affected.</p>
+        : !match ? <div className="grid gap-x-10 gap-y-5 sm:grid-cols-2"><Placeholder className="h-20" /><Placeholder className="h-20" /></div>
+        : !match.has_resume ? <p className="text-sm text-soft">There is no resume to compare with this job. <TextLink to="/dashboard/resume">Add a resume</TextLink></p>
+        : <><Scores ats={match.ats_score} meaning={meaning} waiting={meaningState === "waiting"} failed={meaningState === "failed"} />
+          {match.skills.length > 0 && <div className="space-y-2.5"><p className="text-sm">{verdict(match.skills)}</p><SkillChips skills={match.skills} /></div>}</>}
+    </div>
+    <button type="button" aria-expanded={open} aria-controls={body} onClick={() => setOpen(!open)} className={cn(button.small, "mt-5")}>{open ? "Hide details" : "Details and next steps"}<ChevronDown size={14} aria-hidden className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")} /></button>
+    {open && <div id={body} className="mt-5 grid gap-6 border-t border-line pt-5 [&>*]:!mt-0">
+      {match?.has_resume && match.skills.length > 0 && <SkillProof skills={match.skills} />}
+      {match?.has_resume && <p className="text-xs text-faint">{match.basis === "submitted" ? "Based on the resume and job description you submitted." : "This application was made before RecruitO saved submitted resumes, so your current resume is used."}</p>}
+      <Timeline id={app.id} start={start} changed={changed} />
+      {match?.has_resume && <Recommendations id={app.id} />}
+      <Submission id={app.id} />
+    </div>}
+  </Panel>;
 }
 
 export default function UserApplications() {
-  const [applications, setApplications] = useState<ApplicationData[]>([]);
-  const [skipGaps, setSkillGaps] = useState<Record<number, SkillGapReport | null>>({});
-  const [gapErrors, setGapErrors] = useState<Record<number, string>>({});
-  const [semanticMatches, setSemanticMatches] = useState<Record<number, SemanticMatchData | null>>({});
-  const [semanticErrors, setSemanticErrors] = useState<Record<number, string>>({});
-  const [recommendations, setRecommendations] = useState<Record<number, CareerRecommendations | null>>({});
-  const [recLoading, setRecLoading] = useState<Record<number, boolean>>({});
-  const [recErrors, setRecErrors] = useState<Record<number, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [params] = useSearchParams();
+  const tracked = params.has("track") ? Number(params.get("track")) : -1;
+  const [apps, setApps] = useState<Application[]>();
+  const [matches, setMatches] = useState<Record<number, Match>>({});
+  const [meanings, setMeanings] = useState<Record<number, Meaning>>({});
+  const [matchState, setMatchState] = useState<"waiting" | "ready" | "failed">("waiting");
+  const [meaningState, setMeaningState] = useState<"waiting" | "ready" | "failed">("waiting");
+  const [error, setError] = useState("");
+  const [sort, setSort] = useState<keyof typeof sorts>("newest");
+  const [status, setStatus] = useState("");
 
+  // Three requests at the same time for the whole page. Each part appears as soon as it is there.
   useEffect(() => {
-    api
-      .get<ApplicationData[]>("/applications")
-      .then(async (apps) => {
-        setApplications(apps);
-        // Fetch the skill-gap report and semantic score for each application
-        // alongside the list; both are independent of the ATS match score.
-        const results = await Promise.all(
-          apps.map(async (app) => {
-            const id = app.id;
-            const [gapResult, semanticResult] = await Promise.all([
-              api
-                .get<SkillGapReport>(`/applications/${id}/skill-gap`)
-                .then((report) => ({ report, gapError: null }))
-                .catch((e) => ({
-                  report: null,
-                  gapError: e instanceof Error ? e.message : "No analysis available",
-                })),
-              api
-                .get<SemanticMatchData>(`/applications/${id}/semantic-match`)
-                .then((data) => ({ data, semanticError: null }))
-                .catch((e) => ({
-                  data: null,
-                  semanticError:
-                    e instanceof Error ? e.message : "No semantic match available",
-                })),
-            ]);
-            return { id, ...gapResult, ...semanticResult };
-          })
-        );
-        const gaps: Record<number, SkillGapReport | null> = {};
-        const gapErrs: Record<number, string> = {};
-        const sem: Record<number, SemanticMatchData | null> = {};
-        const semErrs: Record<number, string> = {};
-        results.forEach((r) => {
-          gaps[r.id] = r.report;
-          if (r.gapError) gapErrs[r.id] = r.gapError;
-          sem[r.id] = r.data;
-          if (r.semanticError) semErrs[r.id] = r.semanticError;
-        });
-        setSkillGaps(gaps);
-        setGapErrors(gapErrs);
-        setSemanticMatches(sem);
-        setSemanticErrors(semErrs);
-      })
-      .catch((e) =>
-        setError(e instanceof Error ? e.message : "Failed to load applications")
-      )
-      .finally(() => setLoading(false));
+    let on = true;
+    api.get<Application[]>("/applications").then(r => on && setApps(r)).catch(e => on && setError(e instanceof Error ? e.message : "Your applications could not be loaded."));
+    api.get<Match[]>("/applications/matches").then(r => { if (on) { setMatches(byId(r)); setMatchState("ready"); } }).catch(() => on && setMatchState("failed"));
+    api.get<Meaning[]>("/applications/matches?meaning=true").then(r => { if (on) { setMeanings(byId(r)); setMeaningState("ready"); } }).catch(() => on && setMeaningState("failed"));
+    return () => { on = false; };
   }, []);
 
-  const loadRecommendations = async (appId: number) => {
-    if (recLoading[appId] || recommendations[appId]) return;
-    setRecLoading((prev) => ({ ...prev, [appId]: true }));
-    setRecErrors((prev) => {
-      const next = { ...prev };
-      delete next[appId];
-      return next;
-    });
-    try {
-      const data = await api.get<CareerRecommendations>(
-        `/applications/${appId}/career-recommendations`
-      );
-      setRecommendations((prev) => ({ ...prev, [appId]: data }));
-    } catch (e) {
-      setRecErrors((prev) => ({
-        ...prev,
-        [appId]: e instanceof Error ? e.message : "Failed to generate recommendations",
-      }));
-    } finally {
-      setRecLoading((prev) => ({ ...prev, [appId]: false }));
-    }
-  };
+  const shown = useMemo(() => {
+    const value = (a: Application) => (sort === "ats" ? matches[a.id]?.ats_score : meanings[a.id]?.meaning_score) ?? -1;
+    return (apps ?? []).filter(a => !status || a.status === status)
+      .sort((a, b) => Number(b.id === tracked) - Number(a.id === tracked) || (sort === "newest" ? 0 : value(b) - value(a)) || Date.parse(b.created_at) - Date.parse(a.created_at));
+  }, [apps, matches, meanings, sort, status, tracked]);
+  const states = [...new Set((apps ?? []).map(a => a.status))];
 
-  const scoreColor = (score: number) => {
-    if (score >= 80) return "text-green-400";
-    if (score >= 60) return "text-yellow-400";
-    return "text-red-400";
-  };
-
-  const gapColor = (coverage: number) => {
-    if (coverage >= 80) return "text-green-400";
-    if (coverage >= 50) return "text-yellow-400";
-    return "text-orange-400";
-  };
-
-  const gapBarColor = (coverage: number) => {
-    if (coverage >= 80) return "bg-green-500";
-    if (coverage >= 50) return "bg-yellow-500";
-    return "bg-orange-500";
-  };
-
-  const semanticColor = (score: number) => {
-    if (score >= 80) return "text-blue-400";
-    if (score >= 50) return "text-cyan-400";
-    return "text-red-400";
-  };
-
-  return (
-    <div className="space-y-8">
-
-      {/* HEADER */}
-      <div>
-        <h1 className="text-4xl font-bold">My Applications</h1>
-        <p className="text-white/50 mt-2">
-          Track the roles you've applied for and your ATS match score
-        </p>
-      </div>
-
-      {error && (
-        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
-          {error}
-        </div>
-      )}
-
-      {loading && <p className="text-white/50">Loading applications...</p>}
-
-      {!loading && applications.length === 0 && (
-        <p className="text-white/50">
-          You haven't applied to any jobs yet. Browse jobs to get started.
-        </p>
-      )}
-
-      {!loading && applications.length > 0 && (
-        <div className="grid md:grid-cols-2 gap-6">
-          {applications.map((app, index) => {
-            const gap = skipGaps[app.id];
-            const gapError =
-              gapErrors[app.id] ?? (app.match_score == null ? undefined : null);
-            const semantic = semanticMatches[app.id];
-            const semanticError = semanticErrors[app.id];
-            const rec = recommendations[app.id];
-
-            return (
-              <motion.div
-                key={app.id}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: index * 0.05 }}
-                className="p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition"
-              >
-                <div className="flex justify-between items-start mb-3">
-                  <div>
-                    <h2 className="text-xl font-semibold">
-                      {app.job_title || "Role"}
-                    </h2>
-                    <p className="text-white/60 text-sm">
-                      {app.company_name || "Company"}
-                    </p>
-                  </div>
-
-                  <span className="text-xs px-3 py-1 rounded-full bg-white/10 capitalize">
-                    {app.status}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between mt-4">
-                  <span className="text-white/50 text-sm">
-                    Applied{" "}
-                    {new Date(app.created_at).toLocaleDateString()}
-                  </span>
-
-                  <div className="text-right">
-                    <span className="text-white/50 text-sm block">
-                      ATS Match
-                    </span>
-                    <span className={`text-2xl font-bold ${scoreColor(app.match_score ?? 0)}`}>
-                      {app.match_score != null ? `${app.match_score}%` : "N/A"}
-                    </span>
-                    {app.match_score == null && (
-                      <p className="text-white/40 text-xs mt-1">
-                        Upload a resume to get scored.
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {app.match_score != null && (
-                  <div className="w-full bg-white/10 rounded-full h-2 mt-3">
-                    <div
-                      className={`h-2 rounded-full transition-all duration-700 ${
-                        (app.match_score ?? 0) >= 80
-                          ? "bg-green-500"
-                          : (app.match_score ?? 0) >= 60
-                          ? "bg-yellow-500"
-                          : "bg-red-500"
-                      }`}
-                      style={{ width: `${app.match_score ?? 0}%` }}
-                    />
-                  </div>
-                )}
-
-                {/* SEMANTIC MATCH */}
-                {semantic ? (
-                  <div className="mt-5 p-4 rounded-xl bg-blue-500/5 border border-blue-500/20">
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="text-sm font-semibold text-blue-300">
-                        Semantic Match
-                      </h3>
-                      <span className={`text-lg font-bold ${semanticColor(semantic.semantic_score ?? 0)}`}>
-                        {semantic.semantic_score != null ? `${semantic.semantic_score}%` : "N/A"}
-                      </span>
-                    </div>
-
-                    <div className="w-full bg-white/10 rounded-full h-2 mb-2">
-                      <div
-                        className={`h-2 rounded-full transition-all duration-700 ${
-                          (semantic.semantic_score ?? 0) >= 80
-                            ? "bg-blue-500"
-                            : (semantic.semantic_score ?? 0) >= 50
-                            ? "bg-cyan-500"
-                            : "bg-red-500"
-                        }`}
-                        style={{ width: `${semantic.semantic_score ?? 0}%` }}
-                      />
-                    </div>
-
-                    <p className="text-white/50 text-xs">
-                      {semantic.explanation}
-                      {semantic.used_fallback && (
-                        <span className="block text-yellow-500/80 mt-1">
-                          (Note: semantic model unavailable, local fallback used.)
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                ) : semanticError ? (
-                  <div className="mt-5 p-3 rounded-xl bg-white/5 border border-white/10 text-white/40 text-xs">
-                    {semanticError}
-                  </div>
-                ) : (
-                  <div className="mt-5 p-3 rounded-xl bg-white/5 border border-white/10 text-white/40 text-xs">
-                    Loading semantic match...
-                  </div>
-                )}
-
-                {/* SKILL GAP ANALYSIS */}
-                {gap ? (
-                  <div className="mt-5 p-4 rounded-xl bg-violet-500/5 border border-violet-500/20">
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="text-sm font-semibold text-violet-300">
-                        Skill Gap Analysis
-                      </h3>
-                      <span className={`text-lg font-bold ${gapColor(gap.coverage_percent)}`}>
-                        {gap.coverage_percent}%
-                      </span>
-                    </div>
-
-                    <p className="text-white/60 text-xs mb-3">{gap.summary}</p>
-
-                    {/* Coverage bar */}
-                    <div className="w-full bg-white/10 rounded-full h-2 mb-4">
-                      <div
-                        className={`h-2 rounded-full transition-all duration-700 ${gapBarColor(gap.coverage_percent)}`}
-                        style={{ width: `${gap.coverage_percent}%` }}
-                      />
-                    </div>
-
-                    {/* Matched skills */}
-                    <div className="mb-3">
-                      <p className="text-xs text-green-400 font-medium mb-1">
-                        Matched Skills ({gap.matched_count})
-                      </p>
-                      {gap.matched_skills.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {gap.matched_skills.map((skill, i) => (
-                            <span
-                              key={i}
-                              className="px-2.5 py-0.5 text-xs rounded-full bg-green-500/15 text-green-300"
-                            >
-                              {skill}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-white/40 text-xs">
-                          No required skills matched yet.
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Missing skills */}
-                    {gap.missing_skills.length > 0 && (
-                      <div>
-                        <p className="text-xs text-orange-400 font-medium mb-1">
-                          Missing Skills ({gap.missing_count})
-                        </p>
-                        <ul className="space-y-1.5">
-                          {gap.missing_skills.map((item, i) => (
-                            <li
-                              key={i}
-                              className="text-xs text-white/70 bg-orange-500/10 border border-orange-500/20 rounded-lg px-2.5 py-1.5"
-                            >
-                              <span className="font-semibold text-orange-300">
-                                {item.skill}
-                              </span>
-                              <span className="block text-white/50 mt-0.5">
-                                {item.recommendation}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                ) : gapError ? (
-                  <div className="mt-5 p-3 rounded-xl bg-white/5 border border-white/10 text-white/50 text-xs">
-                    {gapError}
-                  </div>
-                ) : (
-                  <div className="mt-5 p-3 rounded-xl bg-white/5 border border-white/10 text-white/50 text-xs">
-                    Loading skill gap analysis...
-                  </div>
-                )}
-
-                {/* AI CAREER RECOMMENDATIONS */}
-                {rec ? (
-                  <div className="mt-5 p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="text-sm font-semibold text-emerald-300">
-                        AI Career Recommendations
-                      </h3>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                          rec.generated_by === "llm"
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : "bg-yellow-500/20 text-yellow-300"
-                        }`}
-                      >
-                        {rec.generated_by === "llm"
-                          ? "AI Generated"
-                          : "Fallback"}
-                      </span>
-                    </div>
-
-                    {rec.summary && (
-                      <p className="text-white/70 text-xs mb-3">
-                        {rec.summary}
-                      </p>
-                    )}
-
-                    {rec.notice && (
-                      <p className="text-yellow-500/80 text-xs mb-3">
-                        {rec.notice}
-                      </p>
-                    )}
-
-                    {/* Priority skills */}
-                    {rec.priority_skills.length > 0 && (
-                      <div className="mb-3">
-                        <p className="text-xs text-emerald-400 font-medium mb-1">
-                          Priority Skills to Learn
-                        </p>
-                        <ul className="space-y-1.5">
-                          {rec.priority_skills.map((p: SkillLearningPriority, i: number) => (
-                            <li
-                              key={i}
-                              className="text-xs text-white/70 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5"
-                            >
-                              <span className="font-semibold text-emerald-300 capitalize">
-                                {p.skill}
-                              </span>
-                              <span className="mx-1.5 text-white/30">•</span>
-                              <span className="text-[10px] uppercase text-white/40">
-                                {p.priority}
-                              </span>
-                              <span className="block text-white/50 mt-0.5">
-                                {p.reason}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {/* Learning path */}
-                    {rec.learning_path.length > 0 && (
-                      <div className="mb-3">
-                        <p className="text-xs text-emerald-400 font-medium mb-1">
-                          Suggested Learning Path
-                        </p>
-                        <ol className="space-y-1.5">
-                          {rec.learning_path.map((step: LearningStep, i: number) => (
-                            <li
-                              key={i}
-                              className="text-xs text-white/70 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5"
-                            >
-                              <span className="font-medium text-white/80">
-                                {i + 1}. {step.step}
-                              </span>
-                              {step.detail && (
-                                <span className="block text-white/50 mt-0.5">
-                                  {step.detail}
-                                </span>
-                              )}
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    )}
-
-                    {/* Project ideas */}
-                    {rec.project_ideas.length > 0 && (
-                      <div className="mb-3">
-                        <p className="text-xs text-emerald-400 font-medium mb-1">
-                          Relevant Project Ideas
-                        </p>
-                        <ul className="space-y-1.5">
-                          {rec.project_ideas.map((idea: ProjectIdea, i: number) => (
-                            <li
-                              key={i}
-                              className="text-xs text-white/70 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5"
-                            >
-                              <span className="font-medium text-white/80">
-                                {idea.title}
-                              </span>
-                              {idea.description && (
-                                <span className="block text-white/50 mt-0.5">
-                                  {idea.description}
-                                </span>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {/* Resume improvements */}
-                    {rec.resume_improvements.length > 0 && (
-                      <div>
-                        <p className="text-xs text-emerald-400 font-medium mb-1">
-                          Resume Improvement Suggestions
-                        </p>
-                        <ul className="space-y-1.5">
-                          {rec.resume_improvements.map((tip: string, i: number) => (
-                            <li
-                              key={i}
-                              className="text-xs text-white/70 flex gap-1.5"
-                            >
-                              <span className="text-emerald-400">•</span>
-                              <span>{tip}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                ) : recLoading[app.id] ? (
-                  <div className="mt-5 p-3 rounded-xl bg-white/5 border border-white/10 text-white/50 text-xs">
-                    Generating AI career recommendations... this can take a few
-                    seconds.
-                  </div>
-                ) : recErrors[app.id] ? (
-                  <div className="mt-5 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs">
-                    {recErrors[app.id]}
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => loadRecommendations(app.id)}
-                    className="mt-5 w-full px-4 py-2.5 text-sm font-medium rounded-xl bg-emerald-600/20 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-600/30 transition"
-                  >
-                    Get AI Career Recommendations
-                  </button>
-                )}
-              </motion.div>
-            );
-          })}
-        </div>
-      )}
-
-    </div>
-  );
+  return <div className="space-y-6">
+    <PageHeader title="My Applications" text="Where each application stands, and how well your resume fits the job.">
+      {apps && apps.length > 1 && <>
+        {states.length > 1 && <select aria-label="Filter by status" className={control} value={status} onChange={e => setStatus(e.target.value)}><option value="">All statuses</option>{states.map(s => <option key={s} value={s}>{nice(s)}</option>)}</select>}
+        <select aria-label="Sort applications" className={control} value={sort} onChange={e => setSort(e.target.value as keyof typeof sorts)}>{Object.entries(sorts).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></>}
+    </PageHeader>
+    {error && <Notice tone="bad">{error}</Notice>}
+    {!apps && !error && <div role="status" className="space-y-4"><span className="sr-only">Loading applications</span>{[0, 1, 2].map(i => <Placeholder key={i} className="h-60 rounded-xl" />)}</div>}
+    {apps?.length === 0 && <EmptyState title="No applications yet"><p>When you apply for a job, you can follow it here and see how your resume fits.</p><ButtonLink to="/dashboard/jobs" tone="primary" className="mt-4">Browse jobs</ButtonLink></EmptyState>}
+    {apps && apps.length > 0 && <>
+      <details className="text-sm text-soft"><summary className="rc-focus w-fit cursor-pointer rounded font-medium text-brand-ink">How are these scores worked out?</summary>
+        <div className="mt-3 max-w-[72ch] space-y-2"><p><b className="font-medium text-ink">ATS score:</b> the share of the job's skills that your resume names. Other spellings count, such as Postgres for PostgreSQL. Required skills count most, nice-to-have ones half.</p>
+          <p><b className="font-medium text-ink">Semantic match:</b> each sentence of the job is compared by meaning with the closest thing you describe in your resume. Plain skill lists are left out.</p>
+          <p>These are RecruitO's own scores. Other companies' systems work differently, and neither score is a chance of being hired.</p></div></details>
+      <div className="space-y-4">{shown.map(app => <Card key={app.id} app={app} match={matches[app.id]} matchFailed={matchState === "failed"} meaning={meanings[app.id]} meaningState={meaningState} start={app.id === tracked}
+        changed={next => setApps(all => all?.map(a => a.id === app.id ? { ...a, status: next } : a))} />)}</div></>}
+  </div>;
 }

@@ -1,3 +1,5 @@
+import { wantedResult } from "./practice/data";
+import { apiDate } from "@/lib/datetime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -23,6 +25,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api } from "../../lib/api";
+import JobStatus from "../../components/JobStatus";
+import { cancelJob, follow, sendCode, type Job } from "../../lib/execution";
 
 interface CodingTestCaseResultOut {
   case_index: number;
@@ -97,6 +101,9 @@ interface CodingTestDetailOut {
   completed_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Finished by the candidate while accepted code is still being graded. */
+  closed?: boolean;
+  work?: Job[];
 }
 
 interface CodingTestListOut {
@@ -143,9 +150,9 @@ const STARTERS: Record<Language, string> = {
 };
 
 const DIFFICULTY_COLORS: Record<string, string> = {
-  easy: "text-emerald-300 bg-emerald-500/15 border-emerald-500/30",
-  medium: "text-yellow-300 bg-yellow-500/15 border-yellow-500/30",
-  hard: "text-red-300 bg-red-500/15 border-red-500/30",
+  easy: "text-good bg-good-tint border-good/25",
+  medium: "text-warn bg-warn-tint border-warn/25",
+  hard: "text-bad bg-bad-tint border-bad/25",
 };
 
 function errMessage(e: unknown, fallback: string): string {
@@ -154,7 +161,7 @@ function errMessage(e: unknown, fallback: string): string {
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, {
+  return apiDate(iso).toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -162,9 +169,9 @@ function formatDate(iso: string | null): string {
 }
 
 function scoreColor(pct: number): string {
-  if (pct >= 80) return "text-emerald-400";
-  if (pct >= 60) return "text-yellow-400";
-  return "text-red-400";
+  if (pct >= 80) return "text-good";
+  if (pct >= 60) return "text-warn";
+  return "text-bad";
 }
 
 type View = "loading" | "home" | "active" | "results";
@@ -192,6 +199,10 @@ export default function CodingTest() {
   const [runResult, setRunResult] = useState<CodingRunOut | null>(null);
   const [running, setRunning] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [runJob, setRunJob] = useState<Job | null>(null);
+  // Submissions that are being graded, by problem id.
+  const [grading, setGrading] = useState<Record<number, Job>>({});
+  const stops = useRef(new Map<string, () => void>());
   const [finishing, setFinishing] = useState(false);
 
   const [deadline, setDeadline] = useState<number | null>(null);
@@ -234,11 +245,42 @@ export default function CodingTest() {
     setLanguageByProblem(languages);
   }, []);
 
+  const stopFollowing = useCallback(() => {
+    stops.current.forEach(stop => stop());
+    stops.current.clear();
+    setGrading({});
+    setRunJob(null);
+  }, []);
+  useEffect(() => { const all = stops.current; return () => all.forEach(stop => stop()); }, []);
+
+  /** Show the grading of a submission until it ends, then load what the server stored. */
+  const followGrading = useCallback((testId: number, job: Job): void => {
+    const problem = job.question ?? 0;
+    setGrading(prev => ({ ...prev, [problem]: job }));
+    if (job.finished) return;
+    stops.current.get("problem" + problem)?.();
+    stops.current.set("problem" + problem, follow(job.id, next => {
+      if (!next.finished) { setGrading(prev => ({ ...prev, [problem]: next })); return; }
+      const settle = (tries: number): void => void api.get<CodingTestDetailOut>(`/coding-tests/${testId}`).then(fresh => {
+        setDetail(prev => prev && prev.id === testId ? fresh : prev);
+        setGrading(prev => {
+          const rest = { ...prev };
+          if (next.status === "succeeded" || next.status === "cancelled") delete rest[problem]; else rest[problem] = next;
+          return rest;
+        });
+        void refreshTests();
+      }).catch(() => { if (tries) window.setTimeout(() => settle(tries - 1), 2000); });
+      settle(5);
+    }));
+  }, [refreshTests]);
+
   const openTest = useCallback(async (id: number): Promise<void> => {
     const data = await api.get<CodingTestDetailOut>(`/coding-tests/${id}`);
+    stopFollowing();
     setDetail(data);
     restoreCode(id, data);
-    if (data.status === "completed") {
+    data.work?.forEach(job => followGrading(id, job));
+    if (data.status === "completed" || data.closed) {
       setView("results");
     } else {
       setActiveIndex(0);
@@ -246,7 +288,7 @@ export default function CodingTest() {
       setView("active");
     }
     setActionError(null);
-  }, [restoreCode]);
+  }, [restoreCode, stopFollowing, followGrading]);
 
   useEffect(() => {
     let cancelled = false;
@@ -262,6 +304,11 @@ export default function CodingTest() {
         setApps(appsData);
         setTests(testsData);
 
+        const wanted = wantedResult();
+        if (testsData.some((t) => t.id === wanted)) {
+          await openTest(wanted);
+          return;
+        }
         const inProgress = testsData.filter((t) => t.status === "in_progress");
         if (inProgress.length > 0) {
           await openTest(inProgress[0].id);
@@ -326,7 +373,9 @@ export default function CodingTest() {
     setActionError(null);
     try {
       const data = await api.get<CodingTestDetailOut>(`/coding-tests/${t.id}`);
+      stopFollowing();
       setDetail(data);
+      data.work?.forEach(job => followGrading(t.id, job));
       setView("results");
     } catch (e) {
       setActionError(errMessage(e, "Failed to load the results"));
@@ -349,6 +398,7 @@ export default function CodingTest() {
   };
 
   const backToHome = async (): Promise<void> => {
+    stopFollowing();
     setView("home");
     setDetail(null);
     setRunResult(null);
@@ -388,8 +438,9 @@ export default function CodingTest() {
       try {
         const result = await api.get<CodingTestDetailOut>("/coding-tests/" + detail.id);
         if (cancelled) return;
-        if (result.status === "completed") {
+        if (result.status === "completed" || result.closed) {
           setDetail(result);
+          result.work?.forEach(job => followGrading(result.id, job));
           setView("results");
           await refreshTests();
         } else if (result.remaining_seconds) {
@@ -401,23 +452,32 @@ export default function CodingTest() {
     };
     void check();
     return () => { cancelled = true; };
-  }, [expired, view, detail, running, submitting, finishing, refreshTests]);
+  }, [expired, view, detail, running, submitting, finishing, refreshTests, followGrading]);
 
   const runSample = async (): Promise<void> => {
     if (!detail || !activeProblem || runningRef.current || expired) return;
     runningRef.current = true;
     setRunning(true);
+    setRunResult(null);
     setActionError(null);
     try {
-      const res = await api.post<CodingRunOut>(
-        `/coding-tests/${detail.id}/run`,
-        {
-          problem_index: activeProblem.problem_index,
-          language: activeLanguage,
-          code: activeCode.length > 0 ? activeCode : " ",
-        }
-      );
-      setRunResult(res);
+      const about = { problem_index: activeProblem.problem_index, language: activeLanguage };
+      const { job, result } = await sendCode<CodingRunOut>(`/coding-tests/${detail.id}/run`, {
+        ...about,
+        code: activeCode.length > 0 ? activeCode : " ",
+      });
+      if (result) setRunResult(result);
+      if (job) {
+        setRunJob(job);
+        const last = await new Promise<Job>(done => {
+          stops.current.get("run")?.();
+          const stop = follow(job.id, next => { setRunJob(next); if (next.finished) done(next); });
+          stops.current.set("run", () => { stop(); done({ ...job, status: "cancelled", finished: true }); });
+        });
+        setRunJob(null);
+        if (last.status === "succeeded") setRunResult({ ...about, ...(last.result as Omit<CodingRunOut, keyof typeof about>) });
+        else if (last.status !== "cancelled") setActionError(last.message);
+      }
     } catch (e) {
       setActionError(errMessage(e, "Failed to run your code"));
     } finally {
@@ -440,14 +500,20 @@ export default function CodingTest() {
     setRunResult(null);
     setActionError(null);
     try {
-      const res = await api.post<CodingSubmissionOut>(
+      const { job, result: res } = await sendCode<CodingSubmissionOut>(
         `/coding-tests/${detail.id}/submit`,
         {
           problem_index: activeProblem.problem_index,
           language: activeLanguage,
           code: activeCode.length > 0 ? activeCode : " ",
-        }
+        },
+        !!detail.work
       );
+      if (job) {
+        followGrading(detail.id, { ...job, question: job.question ?? activeProblem.id });
+        return;
+      }
+      if (!res) return;
       setDetail((prev) => {
         if (!prev) return prev;
         return {
@@ -493,6 +559,7 @@ export default function CodingTest() {
         `/coding-tests/${detail.id}/finish`
       );
       setDetail(data);
+      data.work?.forEach(job => followGrading(data.id, job));
       await refreshTests();
       setView("results");
     } catch (e) {
@@ -541,7 +608,7 @@ export default function CodingTest() {
   // -------------------------------------------------------------------------
 
   const ErrorBanner = ({ message }: { message: string }) => (
-    <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+    <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
       {message}
     </div>
   );
@@ -550,7 +617,7 @@ export default function CodingTest() {
     <button
       onClick={() => void backToHome()}
       disabled={running || submitting || finishing}
-      className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
+      className="flex items-center gap-2 text-faint hover:text-ink text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
     </button>
@@ -558,8 +625,8 @@ export default function CodingTest() {
 
   const DifficultyBadge = ({ difficulty }: { difficulty: string }) => (
     <span
-      className={`text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full border capitalize ${
-        DIFFICULTY_COLORS[difficulty] ?? "bg-white/10 border-white/10 text-white/60"
+      className={`text-xs px-2.5 py-1 rounded-full border capitalize ${
+        DIFFICULTY_COLORS[difficulty] ?? "bg-sunken border-line text-soft"
       }`}
     >
       {difficulty === "easy" ? "Beginner" : difficulty === "medium" ? "Intermediate" : "Advanced"}
@@ -568,13 +635,13 @@ export default function CodingTest() {
 
   const statusIcon = (status: string | null | undefined) => {
     if (status === "passed") {
-      return <CheckCircle2 size={16} className="text-emerald-400" />;
+      return <CheckCircle2 size={16} className="text-good" />;
     }
     if (status === "failed" || status === "error") {
-      return <XCircle size={16} className="text-red-400" />;
+      return <XCircle size={16} className="text-bad" />;
     }
     return (
-      <span className="w-4 h-4 rounded-full border-2 border-white/20" />
+      <span className="w-4 h-4 rounded-full border-2 border-line-strong" />
     );
   };
 
@@ -586,11 +653,11 @@ export default function CodingTest() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-4xl font-bold flex items-center gap-3">
-            <Code2 size={32} className="text-violet-400" />
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+            <Code2 size={24} className="text-brand-ink" />
             Coding Test
           </h1>
-          <p className="text-white/50 mt-2">
+          <p className="text-faint mt-2">
             Solve programming challenges in Python, Java or C++. Your score is
             based on the hidden test cases your solution passes. Each attempt draws from 30 problems
             across beginner, intermediate and advanced levels. You have 15 minutes per problem,
@@ -603,22 +670,22 @@ export default function CodingTest() {
       {actionError && <ErrorBanner message={actionError} />}
 
       {inProgressTests.length > 0 && (
-        <div className="p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
-          <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-            <Clock size={18} className="text-violet-300" /> In progress
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-panel">
+          <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+            <Clock size={18} className="text-brand-ink" /> In progress
           </h2>
           <div className="space-y-3">
             {inProgressTests.map((t) => (
               <div
                 key={t.id}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">{t.job_title || "Role"}</p>
-                  <p className="text-white/50 text-sm">
+                  <p className="text-faint text-sm">
                     {t.company_name || "Company"}
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {t.solved_count} of {t.total_problems} solved • started{" "}
                     {formatDate(t.started_at)}
                   </p>
@@ -626,7 +693,7 @@ export default function CodingTest() {
                 <Button
                   onClick={() => void resumeTest(t.id)}
                   disabled={resumingId === t.id}
-                  className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                  className="bg-brand hover:bg-brand-hover text-on-brand"
                 >
                   {resumingId === t.id ? (
                     <Loader2 size={16} className="animate-spin" />
@@ -642,9 +709,9 @@ export default function CodingTest() {
       )}
 
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Pick an application</h2>
+        <h2 className="text-lg font-semibold mb-4">Pick an application</h2>
         {apps.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             You don't have any applications yet. Apply to a job first so you
             can take a coding test for it.
           </p>
@@ -659,16 +726,16 @@ export default function CodingTest() {
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: index * 0.05 }}
-                  className="p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition flex flex-col gap-3"
+                  className="p-6 rounded-xl bg-surface border border-line hover:bg-sunken transition flex flex-col gap-3"
                 >
                   <div>
                     <h3 className="text-lg font-semibold">
                       {app.job_title || "Role"}
                     </h3>
-                    <p className="text-white/60 text-sm">
+                    <p className="text-soft text-sm">
                       {app.company_name || "Company"}
                     </p>
-                    <p className="text-white/40 text-xs mt-1">
+                    <p className="text-faint text-xs mt-1">
                       Applied {formatDate(app.created_at)}
                       {app.match_score != null
                         ? ` • ATS ${app.match_score}%`
@@ -677,14 +744,14 @@ export default function CodingTest() {
                   </div>
                   {inProgress ? (
                     <div className="flex items-center justify-between mt-auto">
-                      <span className="text-xs text-violet-300 flex items-center gap-1.5">
+                      <span className="text-xs text-brand-ink flex items-center gap-1.5">
                         <Clock size={12} /> In progress
                       </span>
                       <Button
                         size="sm"
                         onClick={() => void resumeTest(inProgress.id)}
                         disabled={resumingId === inProgress.id}
-                        className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                        className="bg-brand hover:bg-brand-hover text-on-brand"
                       >
                         {resumingId === inProgress.id ? (
                           <Loader2 size={14} className="animate-spin" />
@@ -699,7 +766,7 @@ export default function CodingTest() {
                       size="sm"
                       onClick={() => void startTest(app.id)}
                       disabled={isStarting}
-                      className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto"
+                      className="bg-brand hover:bg-brand-hover text-on-brand mt-auto"
                     >
                       {isStarting ? (
                         <Loader2 size={14} className="animate-spin" />
@@ -717,9 +784,9 @@ export default function CodingTest() {
       </div>
 
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Previous attempts</h2>
+        <h2 className="text-lg font-semibold mb-4">Previous attempts</h2>
         {completedTests.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             No completed coding tests yet. Your results will appear here.
           </p>
         ) : (
@@ -729,16 +796,16 @@ export default function CodingTest() {
                 key={t.id}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">
                     {t.job_title || "Role"}
-                    <span className="ml-2 text-white/40 text-sm font-normal">
+                    <span className="ml-2 text-faint text-sm font-normal">
                       {t.company_name || "Company"}
                     </span>
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {t.total_problems} problems • completed{" "}
                     {formatDate(t.completed_at)}
                   </p>
@@ -751,7 +818,7 @@ export default function CodingTest() {
                       >
                         {t.score}%
                       </span>
-                      <span className="block text-[11px] text-white/40 uppercase tracking-wider">
+                      <span className="block text-xs text-faint">
                         {t.passed ? "Passed" : "Failed"}
                       </span>
                     </div>
@@ -760,7 +827,7 @@ export default function CodingTest() {
                     size="sm"
                     onClick={() => void viewResult(t)}
                     disabled={viewingId === t.id}
-                    className="bg-white/10 text-white hover:bg-white/20"
+                    className="border border-line-strong bg-surface text-ink hover:bg-sunken"
                   >
                     {viewingId === t.id ? (
                       <Loader2 size={14} className="animate-spin" />
@@ -773,7 +840,7 @@ export default function CodingTest() {
                     onClick={() => void deleteTest(t)}
                     disabled={deletingId === t.id}
                     title="Delete coding test"
-                    className="text-white/40 hover:text-red-400 transition disabled:opacity-50"
+                    className="text-faint hover:text-bad transition disabled:opacity-50"
                   >
                     {deletingId === t.id ? (
                       <Loader2 size={15} className="animate-spin" />
@@ -795,7 +862,7 @@ export default function CodingTest() {
     if (!detail || !activeProblem) {
       return (
         <div className="space-y-8">
-          <h1 className="text-4xl font-bold">Coding Test</h1>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold">Coding Test</h1>
           <ErrorBanner message="Could not load the current coding test." />
         </div>
       );
@@ -809,7 +876,7 @@ export default function CodingTest() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           {backButton("Back")}
           {seconds !== null && (
-            <span role="timer" className={"flex items-center gap-2 font-mono tabular-nums " + (seconds < 300 ? "text-red-300" : "text-emerald-300")}>
+            <span role="timer" className={"flex items-center gap-2 font-mono tabular-nums " + (seconds < 300 ? "text-bad" : "text-good")}>
               <Clock size={16} />
               {expired ? "Time is up" : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + " remaining"}
             </span>
@@ -817,7 +884,7 @@ export default function CodingTest() {
           <Button
             onClick={() => void finishTest()}
             disabled={finishing || running || submitting}
-            className="bg-gradient-to-r from-emerald-600 to-blue-600 text-white"
+            className="bg-brand hover:bg-brand-hover text-on-brand"
           >
             {finishing ? (
               <Loader2 size={16} className="animate-spin" />
@@ -830,17 +897,17 @@ export default function CodingTest() {
 
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold">
               {detail.job_title || "Role"}
             </h1>
-            <p className="text-white/50 mt-1">
+            <p className="text-faint mt-1">
               {detail.company_name || "Company"} • {detail.total_problems}{" "}
               problems {seconds === null ? "(untimed)" : ""}
             </p>
           </div>
-          <span className="text-sm text-white/60">
+          <span className="text-sm text-soft">
             Solved{" "}
-            <span className="text-white font-semibold">
+            <span className="text-ink font-semibold">
               {solvedCount}
             </span>{" "}
             of {detail.total_problems}
@@ -864,10 +931,10 @@ export default function CodingTest() {
                   setRunResult(null);
                   setActionError(null);
                 }}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm transition ${
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm transition ${
                   isActive
-                    ? "bg-violet-500/15 border-violet-500/40 text-white"
-                    : "bg-white/5 border-white/10 text-white/60 hover:bg-white/10"
+                    ? "bg-brand-tint border-brand/30 text-ink"
+                    : "bg-surface border-line text-soft hover:bg-sunken"
                 }`}
               >
                 {statusIcon(sub?.status ?? null)}
@@ -875,7 +942,7 @@ export default function CodingTest() {
                   {index + 1}. {p.title}
                 </span>
                 {sub && (
-                  <span className="text-[11px] text-white/40">
+                  <span className="text-xs text-faint">
                     {sub.score}%
                   </span>
                 )}
@@ -889,19 +956,19 @@ export default function CodingTest() {
           key={problem.problem_index}
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-6 rounded-2xl bg-white/5 border border-white/10"
+          className="p-6 rounded-xl bg-surface border border-line"
         >
           <div className="flex flex-wrap items-center gap-2 mb-3">
-            <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
+            <span className="text-xs px-2.5 py-1 rounded-full bg-brand-tint text-brand-ink">
               {problem.category.replace(/_/g, " ")}
             </span>
             <DifficultyBadge difficulty={problem.difficulty} />
             {problem.submission && (
               <span
-                className={`text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full ${
+                className={`text-xs px-2.5 py-1 rounded-full ${
                   problem.submission.status === "passed"
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-red-500/15 text-red-300"
+                    ? "bg-good-tint text-good"
+                    : "bg-bad-tint text-bad"
                 }`}
               >
                 {problem.submission.status === "passed"
@@ -913,65 +980,65 @@ export default function CodingTest() {
             )}
           </div>
 
-          <h2 className="text-2xl font-bold flex items-center gap-3 mb-4">
-            <Braces size={22} className="text-violet-400" />
+          <h2 className="text-lg font-semibold flex items-center gap-3 mb-4">
+            <Braces size={22} className="text-brand-ink" />
             {problem.title}
           </h2>
 
-          <p className="text-white/80 leading-relaxed whitespace-pre-wrap mb-5">
+          <p className="text-ink leading-relaxed whitespace-pre-wrap mb-5">
             {problem.description}
           </p>
 
           <div className="grid md:grid-cols-2 gap-4 mb-5">
-            <div className="p-4 rounded-xl bg-black/20 border border-white/10">
-              <h3 className="text-xs uppercase tracking-wider text-violet-300 mb-1.5 flex items-center gap-1.5">
+            <div className="p-4 rounded-lg bg-sunken border border-line">
+              <h3 className="text-xs text-brand-ink mb-1.5 flex items-center gap-1.5">
                 <Terminal size={13} /> Input format
               </h3>
-              <p className="text-white/70 text-sm whitespace-pre-wrap">
+              <p className="text-soft text-sm whitespace-pre-wrap">
                 {problem.input_format}
               </p>
             </div>
-            <div className="p-4 rounded-xl bg-black/20 border border-white/10">
-              <h3 className="text-xs uppercase tracking-wider text-violet-300 mb-1.5 flex items-center gap-1.5">
+            <div className="p-4 rounded-lg bg-sunken border border-line">
+              <h3 className="text-xs text-brand-ink mb-1.5 flex items-center gap-1.5">
                 <ListChecks size={13} /> Output format
               </h3>
-              <p className="text-white/70 text-sm whitespace-pre-wrap">
+              <p className="text-soft text-sm whitespace-pre-wrap">
                 {problem.output_format}
               </p>
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-yellow-500/5 border border-yellow-500/20 mb-5">
-            <h3 className="text-xs uppercase tracking-wider text-yellow-300 mb-1.5 flex items-center gap-1.5">
+          <div className="p-4 rounded-lg bg-warn-tint border border-warn/25 mb-5">
+            <h3 className="text-xs text-warn mb-1.5 flex items-center gap-1.5">
               <Lightbulb size={13} /> Constraints
             </h3>
-            <p className="text-white/70 text-sm whitespace-pre-wrap">
+            <p className="text-soft text-sm whitespace-pre-wrap">
               {problem.constraints}
             </p>
           </div>
 
-          <h3 className="text-sm font-semibold mb-2 text-white/80">
+          <h3 className="text-sm font-semibold mb-2 text-ink">
             Sample test cases
           </h3>
           <div className="space-y-3">
             {problem.sample_cases.map((sc, i) => (
               <div
                 key={i}
-                className="grid md:grid-cols-2 gap-3 p-4 rounded-xl bg-black/20 border border-white/10"
+                className="grid md:grid-cols-2 gap-3 p-4 rounded-lg bg-sunken border border-line"
               >
                 <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/40 mb-1">
+                  <p className="text-xs text-faint mb-1">
                     Sample input
                   </p>
-                  <pre className="bg-black/40 rounded-lg p-3 text-emerald-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                  <pre className="bg-sunken rounded-lg p-3 text-ink text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                     {sc.input}
                   </pre>
                 </div>
                 <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/40 mb-1">
+                  <p className="text-xs text-faint mb-1">
                     Expected output
                   </p>
-                  <pre className="bg-black/40 rounded-lg p-3 text-blue-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                  <pre className="bg-sunken rounded-lg p-3 text-ink text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                     {sc.expected}
                   </pre>
                 </div>
@@ -982,13 +1049,13 @@ export default function CodingTest() {
         </motion.div>
 
         {/* Editor */}
-        <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+        <div className="p-6 rounded-xl bg-surface border border-line">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h2 className="text-lg font-semibold flex items-center gap-2">
-              <Cpu size={18} className="text-violet-400" /> Your solution
+              <Cpu size={18} className="text-brand-ink" /> Your solution
             </h2>
             <div className="flex items-center gap-2">
-              <label className="text-xs text-white/50">Language</label>
+              <label className="text-xs text-faint">Language</label>
               <select
                 value={activeLanguage}
                 onChange={(e) => {
@@ -1007,10 +1074,10 @@ export default function CodingTest() {
                   }));
                 }}
                 disabled={running || submitting || finishing || expired}
-                className="bg-white/10 border border-white/20 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
+                className="bg-sunken border border-line-strong text-ink text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand/40"
               >
                 {LANGUAGES.map((lang) => (
-                  <option key={lang} value={lang} className="bg-slate-900">
+                  <option key={lang} value={lang} className="bg-surface">
                     {LANGUAGE_LABELS[lang]}
                   </option>
                 ))}
@@ -1032,14 +1099,14 @@ export default function CodingTest() {
             disabled={running || submitting || finishing || expired}
             spellCheck={false}
             placeholder={`Write your ${LANGUAGE_LABELS[activeLanguage]} solution here. Read the input from stdin and write the answer to stdout.`}
-            className="w-full h-72 rounded-xl bg-black/40 border border-white/10 p-4 font-mono text-sm text-emerald-200 focus:outline-none focus:ring-2 focus:ring-violet-500/50 disabled:opacity-60 resize-y"
+            className="w-full h-72 rounded-lg bg-sunken border border-line p-4 font-mono text-sm text-ink focus:outline-none focus:ring-2 focus:ring-brand/40 disabled:opacity-60 resize-y"
           />
 
           <div className="flex flex-wrap items-center gap-3 mt-4">
             <Button
               onClick={() => void runSample()}
               disabled={running || submitting || finishing || expired || !activeCode.trim()}
-              className="bg-white/10 text-white hover:bg-white/20"
+              className="border border-line-strong bg-surface text-ink hover:bg-sunken"
             >
               {running ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -1051,7 +1118,7 @@ export default function CodingTest() {
             <Button
               onClick={() => void submitSolution()}
               disabled={running || submitting || finishing || expired || !activeCode.trim()}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {submitting ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -1061,9 +1128,9 @@ export default function CodingTest() {
               Submit Solution
             </Button>
             {problem.submission && (
-              <span className="text-xs text-white/50 ml-auto">
+              <span className="text-xs text-faint ml-auto">
                 Last graded:{" "}
-                <span className="text-white/80">
+                <span className="text-ink">
                   {problem.submission.passed_cases}/{problem.submission.total_cases}{" "}
                   hidden cases • score{" "}
                   <span className={scoreColor(problem.submission.score)}>
@@ -1074,12 +1141,15 @@ export default function CodingTest() {
             )}
           </div>
 
-          <div role="status" className="mt-3 text-sm text-slate-300">
-            {running ? "Running sample cases..." : submitting ? "Grading hidden cases..." : finishing ? "Finalizing results..." : null}
-            {!running && !submitting && !runResult && problem.submission && (
+          {runJob && <JobStatus job={runJob} onCancel={() => void cancelJob(runJob.id).catch(() => undefined)} />}
+          {grading[problem.id] && <JobStatus job={grading[problem.id]} />}
+
+          <div role="status" className="mt-3 text-sm text-soft">
+            {runJob ? null : running ? "Running sample cases..." : submitting ? "Grading hidden cases..." : finishing ? "Finalizing results..." : null}
+            {!running && !submitting && !runResult && !grading[problem.id] && problem.submission && (
               <>
                 <p>Last submission ({problem.submission.language}) &middot; {problem.submission.results.map((r) => r.status.replace(/_/g, " ")).join(" / ")}</p>
-                {problem.submission.error_message && <pre className="whitespace-pre-wrap text-red-300">{problem.submission.error_message}</pre>}
+                {problem.submission.error_message && <pre className="whitespace-pre-wrap text-bad">{problem.submission.error_message}</pre>}
               </>
             )}
           </div>
@@ -1087,22 +1157,22 @@ export default function CodingTest() {
           {runResult && (
             <div className="mt-6">
               <div className="flex flex-wrap items-center gap-3 mb-3">
-                <h3 className="text-sm font-semibold text-white/80">
+                <h3 className="text-sm font-semibold text-ink">
                   Sample-case run results
                 </h3>
                 {runResult.compile_error ? (
-                  <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-red-500/15 text-red-300">
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-bad-tint text-bad">
                     Compilation failed
                   </span>
                 ) : (
-                  <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300">
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-good-tint text-good">
                     {runResults.filter((r) => r.passed).length} / {runResults.length} samples passed
                   </span>
                 )}
               </div>
 
               {runResult.compile_error && runResult.compile_stderr ? (
-                <pre className="bg-black/40 rounded-lg p-3 text-red-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap mb-3">
+                <pre className="bg-sunken rounded-lg p-3 text-bad text-xs font-mono overflow-x-auto whitespace-pre-wrap mb-3">
                   {runResult.compile_stderr}
                 </pre>
               ) : null}
@@ -1111,32 +1181,32 @@ export default function CodingTest() {
                 {runResults.map((r) => (
                   <div
                     key={r.case_index}
-                    className={`p-4 rounded-xl border ${
+                    className={`p-4 rounded-lg border ${
                       r.passed
-                        ? "bg-emerald-500/5 border-emerald-500/20"
-                        : "bg-red-500/5 border-red-500/20"
+                        ? "bg-good-tint border-good/25"
+                        : "bg-bad-tint border-bad/25"
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <span className="flex items-center gap-2 text-sm font-medium">
                         {r.passed ? (
-                          <CheckCircle2 size={15} className="text-emerald-400" />
+                          <CheckCircle2 size={15} className="text-good" />
                         ) : (
-                          <XCircle size={15} className="text-red-400" />
+                          <XCircle size={15} className="text-bad" />
                         )}
                         Sample case {r.case_index + 1}
                       </span>
-                      <span className="text-[11px] text-white/40 uppercase tracking-wider">
+                      <span className="text-xs text-faint">
                         {r.status.replace(/_/g, " ")} • {r.time_ms} ms
                       </span>
                     </div>
                     {r.stdout ? (
-                      <pre className="bg-black/40 rounded-lg p-3 text-emerald-200 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                      <pre className="bg-sunken rounded-lg p-3 text-ink text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                         {r.stdout}
                       </pre>
                     ) : null}
                     {!r.passed ? (
-                      <pre className="bg-black/40 rounded-lg p-3 text-red-300 text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                      <pre className="bg-sunken rounded-lg p-3 text-bad text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                         {r.stderr || "Wrong answer"}
                       </pre>
                     ) : null}
@@ -1145,7 +1215,7 @@ export default function CodingTest() {
               </div>
 
               {runResults.length === 0 && (
-                <p className="text-white/50 text-sm">
+                <p className="text-faint text-sm">
                   No sample cases produced output.
                 </p>
               )}
@@ -1163,12 +1233,12 @@ export default function CodingTest() {
               setActionError(null);
             }}
             disabled={activeIndex === 0 || running || submitting}
-            className="border-white/15 text-white/70 hover:bg-white/5"
+            className="border-line-strong text-soft hover:bg-sunken"
           >
             <ChevronLeft size={16} /> Previous Problem
           </Button>
 
-          <div className="text-sm text-white/50">
+          <div className="text-sm text-faint">
             Problem {activeIndex + 1} of {detail.problems.length}
           </div>
 
@@ -1181,7 +1251,7 @@ export default function CodingTest() {
               setActionError(null);
             }}
             disabled={activeIndex === detail.problems.length - 1 || running || submitting}
-            className="bg-white/10 text-white hover:bg-white/15"
+            className="border border-line-strong bg-surface text-ink hover:bg-sunken"
           >
             Next Problem <ChevronRight size={16} />
           </Button>
@@ -1199,7 +1269,7 @@ export default function CodingTest() {
           {backButton("Back")}
           <Button
             onClick={() => void backToHome()}
-            className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            className="bg-brand hover:bg-brand-hover text-on-brand"
           >
             <RotateCcw size={16} /> Take Another Test
           </Button>
@@ -1207,28 +1277,28 @@ export default function CodingTest() {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold flex items-center gap-3">
-              <Trophy size={32} className="text-yellow-400" /> Coding Test Result
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+              <Trophy size={24} className="text-warn" /> Coding Test Result
             </h1>
-            <p className="text-white/50 mt-2">
+            <p className="text-faint mt-2">
               {detail?.job_title || "Role"} · {detail?.company_name || "Company"}
             </p>
           </div>
           {score != null && detail && (
             <div className="text-right">
-              <span className="text-white/50 text-sm block">
+              <span className="text-faint text-sm block">
                 {detail.solved_count} of {detail.total_problems} problems passed on the latest submission
               </span>
               <span
-                className={`text-5xl font-bold ${scoreColor(score)}`}
+                className={`text-4xl font-bold ${scoreColor(score)}`}
               >
                 {score}%
               </span>
               <span
                 className={`block mt-1 text-xs px-3 py-1 rounded-full inline-flex items-center gap-1.5 ${
                   detail.passed
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-red-500/15 text-red-300"
+                    ? "bg-good-tint text-good"
+                    : "bg-bad-tint text-bad"
                 }`}
               >
                 {detail.passed ? (
@@ -1251,15 +1321,22 @@ export default function CodingTest() {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
+            {detail.closed && <div role="status" className="p-4 rounded-lg bg-brand-tint border border-brand/30 text-brand-ink text-sm flex items-center gap-3">
+              <Loader2 size={16} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+              <span>Your last {Object.keys(grading).length === 1 ? "submission is" : "submissions are"} still being graded. The result appears here when that is done. You can leave this page.</span>
+            </div>}
+            {Object.values(grading).some(job => job.finished) && <div role="status" className="p-4 rounded-lg bg-warn-tint border border-warn/25 text-warn text-sm">
+              A system fault stopped the grading of a submission. That problem is left out of your score.
+            </div>}
             <SolveBreakdown counts={detail.solve_summary} />
-            <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
+            <div className="p-4 rounded-lg bg-sunken border border-line text-soft text-sm">
               Your score is based on the hidden test cases each solution
               passed. Inputs and expected outputs of hidden cases are never
               shown.
             </div>
 
             <div className="space-y-3">
-              <p className="text-sm text-white/70">
+              <p className="text-sm text-soft">
                 Each label reflects help used before the first passing submission.
                 Later review counts toward total views without changing that label.
                 Scores use the latest submission.
@@ -1267,7 +1344,7 @@ export default function CodingTest() {
               {detail.problems.map((p, index) => (
                 <div
                   key={p.id}
-                  className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                  className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
                 >
                   <div className="flex items-center gap-3">
                     {statusIcon(p.submission?.status ?? null)}
@@ -1275,12 +1352,12 @@ export default function CodingTest() {
                       <p className="font-semibold">
                         {index + 1}. {p.title}
                       </p>
-                      <p className="text-sm text-violet-200 my-1">
+                      <p className="text-sm text-brand-ink my-1">
                         {p.first_solve ? solveLabels[p.first_solve] : "Unsolved"}
                       </p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <DifficultyBadge difficulty={p.difficulty} />
-                        <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
+                        <span className="text-xs px-2.5 py-1 rounded-full bg-brand-tint text-brand-ink">
                           {p.category.replace(/_/g, " ")}
                         </span>
                       </div>
@@ -1291,13 +1368,13 @@ export default function CodingTest() {
                       <span className="text-xl font-bold">
                         {p.submission.score}%
                       </span>
-                      <span className="block text-[11px] text-white/40 uppercase tracking-wider">
+                      <span className="block text-xs text-faint">
                         {p.submission.passed_cases}/{p.submission.total_cases}{" "}
                         hidden cases passed
                       </span>
                     </div>
                   ) : (
-                    <span className="text-xs text-white/30">
+                    <span className="text-xs text-faint">
                       Not attempted
                     </span>
                   )}
@@ -1309,7 +1386,7 @@ export default function CodingTest() {
             <div className="flex flex-wrap justify-end">
               <Button
                 onClick={() => void backToHome()}
-                className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                className="bg-brand hover:bg-brand-hover text-on-brand"
               >
                 <RotateCcw size={16} /> Take Another Test
               </Button>
@@ -1326,7 +1403,7 @@ export default function CodingTest() {
 
   if (view === "loading") {
     return (
-      <div className="flex items-center gap-3 text-white/60 py-16">
+      <div className="flex items-center gap-3 text-soft py-16">
         <Loader2 size={20} className="animate-spin" />
         Loading your coding tests...
       </div>
@@ -1405,53 +1482,53 @@ function ProblemGuide({ testId, problem, language, onViews }: {
   return <section aria-label="Practice help" className="w-full min-w-0 mt-4 space-y-3">
     <div className="flex flex-wrap gap-2 items-center">
       <button type="button" disabled={busy}
-        className={button + " bg-amber-400/10 text-amber-200 hover:bg-amber-400/20 flex items-center gap-2"}
+        className={button + " bg-warn-tint text-warn hover:bg-warn-tint flex items-center gap-2"}
         onClick={() => hints.length === 2 ? setHints([]) : void reveal("hint" + (hints.length + 1))}>
         <Lightbulb size={16} />{["Get Hint", "Get Next Hint", "Hide Hints"][hints.length]}
       </button>
-      <button type="button" disabled={busy} className={button + " bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"}
+      <button type="button" disabled={busy} className={button + " bg-brand-tint text-brand-ink hover:bg-brand-tint"}
         onClick={() => answer ? setAnswer(null) : void reveal(selected)}>
         {answer ? "Hide Answer" : "Show Answer"}
       </button>
       <select aria-label="Answer language" value={selected} disabled={busy}
-        className="bg-slate-900 rounded-lg px-2 py-2 text-sm"
+        className="bg-surface rounded-lg px-2 py-2 text-sm"
         onChange={event => { setSelected(event.target.value as Language); setAnswer(null); }}>
         {LANGUAGES.map(lang => <option key={lang} value={lang}>{LANGUAGE_LABELS[lang]}</option>)}
       </select>
       {busy && <span role="status">Loading...</span>}
     </div>
-    {!!viewed.size && <p className="text-xs text-white/60">
+    {!!viewed.size && <p className="text-xs text-soft">
       Hints viewed {Number(viewed.has("hint1")) + Number(viewed.has("hint2"))}/2
       {seen.length > 0 && " - Answer viewed in " + seen.join(", ")}
     </p>}
-    {error && <p role="alert" className="text-amber-300">{error}</p>}
+    {error && <p role="alert" className="text-warn">{error}</p>}
     <div aria-live="polite" className="space-y-2">
-      {hints.map((hint,i) => <p key={i} className="rounded-lg bg-amber-400/10 p-3 text-sm text-amber-100">
+      {hints.map((hint,i) => <p key={i} className="rounded-lg bg-warn-tint p-3 text-sm text-warn">
         <strong>Hint {i+1}. </strong>{hint}
       </p>)}
     </div>
-    {answer && <article className="rounded-xl bg-black/30 p-4 space-y-3 text-sm">
-      <h3 className="font-semibold text-violet-200">{LANGUAGE_LABELS[selected]} solution</h3>
+    {answer && <article className="rounded-lg bg-sunken p-4 space-y-3 text-sm">
+      <h3 className="font-semibold text-brand-ink">{LANGUAGE_LABELS[selected]} solution</h3>
       <p>{answer.approach}</p>
-      <p className="text-white/70">Time {answer.time} &middot; Auxiliary space {answer.space} (excluding input and output)</p>
-      <pre tabIndex={0} className="overflow-auto max-h-96 bg-black/40 rounded-lg p-3 text-xs text-blue-100"><code>{answer.code}</code></pre>
+      <p className="text-soft">Time {answer.time} &middot; Auxiliary space {answer.space} (excluding input and output)</p>
+      <pre tabIndex={0} className="overflow-auto max-h-96 bg-sunken rounded-lg p-3 text-xs text-info"><code>{answer.code}</code></pre>
     </article>}
   </section>;
 }
 
 const solveCategories = [
-  ["independent", "Independently", "text-emerald-300"],
-  ["hints", "With hints", "text-amber-200"],
-  ["answer", "After viewing the answer", "text-violet-300"],
-  ["unsolved", "Unsolved", "text-slate-300"],
-  ["unknown", "Solved without recorded help history", "text-sky-200"],
+  ["independent", "Independently", "text-good"],
+  ["hints", "With hints", "text-warn"],
+  ["answer", "After viewing the answer", "text-brand-ink"],
+  ["unsolved", "Unsolved", "text-soft"],
+  ["unknown", "Solved without recorded help history", "text-info"],
 ] as const;
 
 function SolveBreakdown({ counts, compact = false }: { counts: SolveSummary; compact?: boolean }) {
   if (!counts) return null;
   return (
-    <section aria-label="First solve summary" className="w-full border-t border-white/10 pt-3">
-      <h3 className={compact ? "mb-2 text-xs text-white/60" : "mb-3 text-lg font-semibold"}>
+    <section aria-label="First solve summary" className="w-full border-t border-line pt-3">
+      <h3 className={compact ? "mb-2 text-xs text-soft" : "mb-3 text-lg font-semibold"}>
         First solve summary
       </h3>
       <dl className={compact ? "flex flex-wrap gap-x-5 gap-y-2" : "grid grid-cols-2 gap-3 sm:grid-cols-4"}>
@@ -1459,8 +1536,8 @@ function SolveBreakdown({ counts, compact = false }: { counts: SolveSummary; com
           if (key === "unknown" && !counts.unknown) return null;
           return (
             <div key={key} className={compact ? "flex items-center gap-2" :
-              "flex flex-col justify-between rounded-xl bg-white/5 p-4" + (key === "unknown" ? " col-span-full" : "")}>
-              <dt className="text-sm text-white/75">{label}</dt>
+              "flex flex-col justify-between rounded-lg bg-sunken p-4" + (key === "unknown" ? " col-span-full" : "")}>
+              <dt className="text-sm text-ink">{label}</dt>
               <dd className={color + " font-semibold tabular-nums " + (compact ? "text-base" : "mt-1 text-2xl")}>
                 {counts[key]}
               </dd>

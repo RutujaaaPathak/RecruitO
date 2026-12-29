@@ -40,11 +40,11 @@ export function RevisionCenter({path,go,resources}:{path:string;go:Navigate;reso
   const section=(title:string,items:Card[],empty:string,open:boolean)=><div className="space-y-3">
     <h3 className="font-semibold">{title} · {items.length}</h3>{items.length?items.map(c=>card(c,open)):<p className={muted}>{empty}</p>}</div>;
   return <section className={panel+" space-y-5"}>
-    <h2 className="text-xl font-semibold">Revision center</h2>
+    <h2 className="text-lg font-semibold">Revision center</h2>
     <LoadState error={error} loading={!data && busy && "Loading revisions..."} retry={reload}/>
     {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
     {data && <>
-      <p className={muted}>Intervals follow the SM-2 spaced repetition rule and stay short while an estimate is low. Self-ratings move the schedule only. Quiz answers also update your estimate. Days use {data.timezone}.</p>
+      <p className={muted}>Topics you find hard come back sooner, and topics you know well come back later. Rating yourself only changes the date. Quiz answers also update your estimate.</p>
       {!data.overdue.length && !data.due.length && !data.upcoming.length && <p>No revisions yet. Finish a quiz or an adaptive practice and its concepts will be scheduled here.</p>}
       {!!data.overdue.length && section("Overdue",data.overdue,"",true)}
       {section("Due today",data.due,"Nothing is due today.",true)}

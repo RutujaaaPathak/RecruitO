@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.resume_versions import active_text
 from app import models as m
 from app.auth import RoleChecker
 from app.deps import get_db
@@ -22,9 +23,7 @@ router = APIRouter(tags=["skill verification"], dependencies=[Depends(report_sna
 @router.get("/profile/skill-verification")
 def personal(response: Response, db: Session = Depends(get_db), user=Depends(RoleChecker(["user"]))):
     response.headers["Cache-Control"] = "private, no-store"
-    doc = db.query(m.Resume.parsed_text).filter(m.Resume.user_id==user.id).order_by(
-        m.Resume.uploaded_at.desc(),m.Resume.id.desc()).limit(1).scalar()
-    return report(db,user,doc)
+    return report(db,user,active_text(db,user.id))
 
 
 @router.get("/jobs/{job_id}/applications/{application_id}/skill-verification")

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Code2 } from "lucide-react";
 import { api } from "../../lib/api";
+import { button, field, heading,   panel } from "../../components/system/styles";
 
 type Question = { question: number; submissions: number };
 type Run = { id: number; version: string; created: string };
@@ -17,8 +18,7 @@ type Report = Run & {
 };
 type Snippet = { left: string; right: string };
 
-const field = "rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 max-w-full";
-const action = "rounded-lg bg-indigo-600 px-4 py-2 text-white font-medium hover:bg-indigo-700 disabled:opacity-50";
+const action = button.primary;
 
 export default function CodeReview({ assessmentId }: { assessmentId: number }) {
   const base = "/assessments/" + assessmentId + "/similarity";
@@ -65,10 +65,10 @@ export default function CodeReview({ assessmentId }: { assessmentId: number }) {
     if (latest) show(await api.get<Report>(url + "/" + latest.id));
   }
 
-  return <section className="rounded-2xl bg-white dark:bg-gray-900 border dark:border-gray-700 p-5 text-sm text-gray-800 dark:text-gray-200 space-y-4">
+  return <section className={panel + " space-y-4 p-5 text-sm"}>
     <div className="flex flex-wrap gap-3 justify-between items-center">
-      <h2 className="flex items-center gap-2 text-lg font-semibold"><Code2 size={20}/> Coding similarity review</h2>
-      <button className={field} disabled={busy} onClick={() => request(async () => {
+      <h2 className={heading + " flex items-center gap-2"}><Code2 size={18} aria-hidden className="text-soft"/> Coding similarity review</h2>
+      <button className={button.secondary} disabled={busy} onClick={() => request(async () => {
         const items = await api.get<Question[]>(base);
         setQuestions(items);
         await open(items[0]?.question ?? 0);
@@ -77,13 +77,13 @@ export default function CodeReview({ assessmentId }: { assessmentId: number }) {
     </div>
     <p>Compare final answers to the same problem version in the same language. Similarity alone cannot establish copying. Review shared templates, standard algorithms and the candidate’s explanation before making any decision.</p>
     {busy && <p role="status">Loading comparison…</p>}
-    {message && <p role="alert" className="text-amber-700 dark:text-amber-300">{message}</p>}
+    {message && <p role="alert" className="text-warn">{message}</p>}
     {!!qid && <fieldset disabled={busy} className="flex flex-wrap gap-3 items-center">
-      <select aria-label="Coding problem" className={field} value={qid} onChange={e => request(() => open(Number(e.target.value)))}>
+      <select aria-label="Coding problem" className={field + " sm:w-auto"} value={qid} onChange={e => request(() => open(Number(e.target.value)))}>
         {questions.map(q => <option key={q.question} value={q.question}>Question #{q.question} · {q.submissions} submitted</option>)}
       </select>
       <button className={action} onClick={() => request(() => open(qid,true))}>Run comparison</button>
-      {runs.length > 0 && <select aria-label="Comparison history" className={field} value={report?.id ?? ""} onChange={e => {
+      {runs.length > 0 && <select aria-label="Comparison history" className={field + " sm:w-auto"} value={report?.id ?? ""} onChange={e => {
         const id = e.target.value;
         void request(async () => { pick(0); show(await api.get<Report>(base+"/"+qid+"/"+id)); });
       }}>
@@ -95,7 +95,7 @@ export default function CodeReview({ assessmentId }: { assessmentId: number }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
         {Object.entries({"Submissions": report.submissions, "Eligible pairs": report.possible,
           "Pairs screened": report.compared, "Pairs with evidence": report.matches}).map(([label,value]) =>
-          <div key={label} className="rounded-xl p-3 bg-gray-50 dark:bg-gray-800"><strong className="block text-xl">{value}</strong>{label}</div>)}
+          <div key={label} className="rounded-lg p-3 bg-sunken"><strong className="block text-xl">{value}</strong>{label}</div>)}
       </div>
       {!!report.recovered_java && <p>Recovered {report.recovered_java} Java submissions with separator lines between declarations or a missing final class brace. Check the original layout before review. Parsing does not confirm compilation.</p>}
       <p>{report.common} frequent patterns discounted. {Object.entries(report.excluded).map(([reason,n]) => n+" "+reason+". ")}
@@ -134,7 +134,7 @@ export default function CodeReview({ assessmentId }: { assessmentId: number }) {
         {code?.map((block,i) => <div key={i} className="grid gap-3 md:grid-cols-2">
           {(["left","right"] as const).map((side,k) => <div key={side} className="min-w-0">
             <p className="font-medium">Assignment #{pair[side]} · Lines {pair.regions[i][2*k]}–{pair.regions[i][2*k+1]}</p>
-            <pre dir="ltr" className="mt-2 rounded-lg bg-slate-950 text-emerald-200 p-3 overflow-auto max-h-72 text-xs">{block[side]}</pre>
+            <pre dir="ltr" className="mt-2 rounded-lg bg-[#0b1120] text-[#c9f2df] p-3 overflow-auto max-h-72 text-xs">{block[side]}</pre>
           </div>)}
         </div>)}
       </fieldset>}

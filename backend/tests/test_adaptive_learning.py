@@ -74,7 +74,7 @@ def world():
     from app.routes import adaptive_learning, roadmap as routes
     from app.services import evidence, knowledge_bank, revision, roadmap as svc
     assert (engine.url.host,engine.url.username,engine.url.database)==("127.0.0.1","testonly","postgres")
-    new = tuple(m.adaptive_tables.values())+tuple(m.resource_tables.values())
+    new = tuple(m.adaptive_tables.values())+tuple(m.resource_tables.values())+tuple(m.project_tables.values())+tuple(m.resume_tables.values())+tuple(m.discovery_tables.values())+tuple(t for x in (m.team_tables,m.talent_tables,m.workflow_tables,m.offer_tables) for t in x.values())
     old = m.career_tables+m.learning_tables+(m.knowledge_attempts,)
     with engine.begin() as c:
         assert c.scalar(text("select count(*) from pg_tables where schemaname='public'"))==0
@@ -184,7 +184,7 @@ def test_migration(world):
     from sqlalchemy import text
     from sqlalchemy.exc import IntegrityError
     assert world.before==world.after and world.before["career_knowledge_attempts"]==2
-    assert ScriptDirectory.from_config(world.cfg).get_heads()==["0035_resource_details"]
+    assert ScriptDirectory.from_config(world.cfg).get_heads()==["0045_practice_interviews"]
     with engine.connect() as c:
         assert c.scalar(text("select count(*) from skill_concepts"))==len(BY_KEY)
         assert c.scalar(text("select version_num from alembic_version"))=="0035_resource_details"
@@ -195,7 +195,7 @@ def test_migration(world):
             c.execute(text(sql))
     with pytest.raises(RuntimeError):
         command.downgrade(world.cfg,"0033_knowledge_attempts")
-    command.upgrade(world.cfg,"head")       # Nothing left to do.
+    command.upgrade(world.cfg,"0035_resource_details")       # Nothing left to do.
     print("LEARNING migration, seed, constraints and row preservation passed")
 
 
@@ -882,8 +882,8 @@ def test_browser(world, tmp_path):
         tab("My Roadmap")
         dialog = page.get_by_role("dialog")
         docker = os.getenv("LEARNING_DOCKER")=="1"
-        page.locator("details:not(dialog *)").filter(has_text="Explore").first.evaluate("e=>e.querySelectorAll('details').forEach(d=>d.open=true)||(e.open=true)")
-        topic = page.locator("details").filter(has=page.get_by_text(re.compile("^Python · "))).last
+        topic = page.locator("details").filter(has=page.get_by_text("Python",exact=True)).last
+        topic.locator("summary").click()
         for dark in (False,True):
             theme(dark)
             topic.get_by_role("button",name="Test Your Knowledge").click()
@@ -1053,12 +1053,41 @@ def test_browser(world, tmp_path):
         shoot_dialog("resources-saved")
         dialog.get_by_role("button",name="Close").click()
 
+        # The page of its own: same matches and saved items, one topic at a time.
+        page.get_by_role("link",name="Learning Resources",exact=True).click()
+        page.get_by_role("heading",name="Learning Resources",exact=True).wait_for()
+        listed = page.get_by_role("article")
+        listed.first.wait_for()
+        assert listed.count()==3 and page.get_by_text("Start here",exact=True).count()<=1
+        skills = page.get_by_role("list").filter(has=page.get_by_role("button",name=re.compile("Python"))).last
+        skills.get_by_role("button",name=re.compile("Python")).click()
+        page.get_by_role("heading",name="Python",exact=True).wait_for()
+        listed.first.wait_for()
+        assert "topic=Python" in page.url
+        shoot("resources-page")
+        page.get_by_label("Learning resource sections").get_by_role("button",name="Saved").click()
+        page.get_by_role("heading",name=first,exact=False).wait_for()
+        assert listed.count()==1
+        page.reload()
+        page.get_by_role("heading",name=first,exact=False).wait_for()
+        shoot("resources-page-saved")
+        page.set_viewport_size(dict(width=390,height=844))
+        page.get_by_label("Learning resource sections").get_by_role("button",name="For your roadmap").click()
+        page.get_by_label("Skill",exact=True).select_option("Python")
+        listed.first.wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.set_viewport_size(dict(width=1280,height=900))
+        page.get_by_role("link",name="Career Roadmap",exact=True).click()
+        page.get_by_text("Weekly plan",exact=True).wait_for()
+        print("LEARNING browser resources page passed")
+
         for problem in sorted(set(unreadable)):
             print("LEARNING unreadable",problem)
         page.set_default_timeout(15000)
         # The open goal and section survive a refresh, also when it is not the newest goal.
         picker = page.get_by_label("Career goal",exact=True)
-        first_goal = picker.input_value()
+        assert not picker.count(), "one goal needs no picker"
+        first_goal = re.search(r"goal=(\d+)",page.url).group(1)
         button("New goal").click()
         theme(True)
         page.locator("form select").first.select_option("Frontend Developer")

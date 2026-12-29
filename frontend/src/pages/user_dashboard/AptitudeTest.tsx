@@ -1,3 +1,4 @@
+import { wantedResult } from "./practice/data";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -171,9 +172,6 @@ interface SectionCard {
   tagline: string;
   description: string;
   icon: typeof Calculator;
-  gradient: string;
-  iconColor: string;
-  glow: string;
 }
 
 // The four practice modes: the three aptitude sections plus a mixed test.
@@ -185,9 +183,6 @@ const SECTION_CARDS: SectionCard[] = [
     description:
       "Percentages, ratios, averages, speed, profit & loss and mental math.",
     icon: Calculator,
-    gradient: "from-violet-600/20 to-blue-600/10",
-    iconColor: "text-violet-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(139,92,246,0.25)] group-hover:ring-violet-500/30",
   },
   {
     key: "logical_reasoning",
@@ -196,9 +191,6 @@ const SECTION_CARDS: SectionCard[] = [
     description:
       "Sequences, coding-decoding, odd-one-out, clock angles and verbal logic.",
     icon: Brain,
-    gradient: "from-blue-600/20 to-cyan-500/10",
-    iconColor: "text-cyan-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(59,130,246,0.25)] group-hover:ring-blue-400/30",
   },
   {
     key: "verbal",
@@ -207,9 +199,6 @@ const SECTION_CARDS: SectionCard[] = [
     description:
       "Synonyms, antonyms, grammar, spelling and sentence-level usage.",
     icon: BookOpen,
-    gradient: "from-emerald-600/20 to-teal-500/10",
-    iconColor: "text-emerald-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(16,185,129,0.25)] group-hover:ring-emerald-400/30",
   },
   {
     key: "mixed",
@@ -218,9 +207,6 @@ const SECTION_CARDS: SectionCard[] = [
     description:
       "Quantitative, logical reasoning and verbal in a single timed test.",
     icon: Layers,
-    gradient: "from-amber-600/20 to-orange-500/10",
-    iconColor: "text-amber-400",
-    glow: "group-hover:shadow-[0_20px_60px_rgba(245,158,11,0.25)] group-hover:ring-amber-400/30",
   },
 ];
 
@@ -232,9 +218,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Decorators, generators, mutability, exception handling and Python idioms.",
     icon: Brain,
-    gradient: "from-violet-600/20 to-blue-600/10",
-    iconColor: "text-violet-400",
-    glow: "group-hover:ring-violet-500/30",
   },
   {
     key: "java",
@@ -243,9 +226,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Collections, exceptions, threads, JVM basics and object-oriented syntax.",
     icon: Code2,
-    gradient: "from-blue-600/20 to-cyan-500/10",
-    iconColor: "text-cyan-400",
-    glow: "group-hover:ring-cyan-400/30",
   },
   {
     key: "c_cpp",
@@ -254,9 +234,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Pointers, memory, OOP, STL containers and compilation fundamentals.",
     icon: Cpu,
-    gradient: "from-emerald-600/20 to-teal-500/10",
-    iconColor: "text-emerald-400",
-    glow: "group-hover:ring-emerald-400/30",
   },
   {
     key: "dbms_sql",
@@ -265,9 +242,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Normalization, joins, indexes, transactions and practical SQL queries.",
     icon: FileText,
-    gradient: "from-amber-600/20 to-orange-500/10",
-    iconColor: "text-amber-400",
-    glow: "group-hover:ring-amber-400/30",
   },
   {
     key: "os",
@@ -276,9 +250,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Scheduling, deadlocks, virtual memory, file systems and concurrency.",
     icon: Layers,
-    gradient: "from-rose-600/20 to-pink-500/10",
-    iconColor: "text-rose-400",
-    glow: "group-hover:ring-rose-400/30",
   },
   {
     key: "computer_networks",
@@ -287,9 +258,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "TCP/IP, HTTP, DNS, subnetting, routing and network security basics.",
     icon: ClipboardList,
-    gradient: "from-sky-600/20 to-indigo-500/10",
-    iconColor: "text-sky-400",
-    glow: "group-hover:ring-sky-400/30",
   },
   {
     key: "dsa",
@@ -298,9 +266,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Complexity, stacks, queues, trees, hash tables, sorting and graph basics.",
     icon: Calculator,
-    gradient: "from-fuchsia-600/20 to-purple-500/10",
-    iconColor: "text-fuchsia-400",
-    glow: "group-hover:ring-fuchsia-400/30",
   },
   {
     key: "oop",
@@ -309,9 +274,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "Encapsulation, inheritance, polymorphism, abstraction and SOLID ideas.",
     icon: BookOpen,
-    gradient: "from-lime-600/20 to-emerald-500/10",
-    iconColor: "text-lime-400",
-    glow: "group-hover:ring-lime-400/30",
   },
   {
     key: "web_development",
@@ -320,9 +282,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "HTTP methods, REST, cookies, browser basics, databases and deployment.",
     icon: Code2,
-    gradient: "from-orange-600/20 to-red-500/10",
-    iconColor: "text-orange-400",
-    glow: "group-hover:ring-orange-400/30",
   },
   {
     key: "mixed",
@@ -331,9 +290,6 @@ const TECHNICAL_SECTION_CARDS: SectionCard[] = [
     description:
       "A timed mix of Python, Java, DBMS, OS, networks, DSA and web fundamentals.",
     icon: Layers,
-    gradient: "from-amber-600/20 to-orange-500/10",
-    iconColor: "text-amber-400",
-    glow: "group-hover:ring-amber-400/30",
   },
 ];
 
@@ -372,15 +328,15 @@ function formatTime(totalSeconds: number): string {
 }
 
 function percentageColor(pct: number): string {
-  if (pct >= 80) return "text-emerald-400";
-  if (pct >= 60) return "text-yellow-400";
-  return "text-red-400";
+  if (pct >= 80) return "text-good";
+  if (pct >= 60) return "text-warn";
+  return "text-bad";
 }
 
 function barFill(pct: number): string {
-  if (pct >= 80) return "#34d399";
-  if (pct >= 60) return "#fbbf24";
-  return "#f87171";
+  if (pct >= 80) return "var(--rc-good)";
+  if (pct >= 60) return "var(--rc-warn)";
+  return "var(--rc-bad)";
 }
 
 // ---------------------------------------------------------------------------
@@ -489,6 +445,11 @@ export default function AptitudeTest({
         setTests(testsData);
         setConfig(configData);
 
+        const wanted = wantedResult();
+        if (testsData.some((t) => t.id === wanted)) {
+          await openTest(wanted);
+          return;
+        }
         const inProgress = testsData.filter(
           (t) => t.status === "in_progress"
         );
@@ -748,7 +709,7 @@ export default function AptitudeTest({
   // -------------------------------------------------------------------------
 
   const ErrorBanner = ({ message }: { message: string }) => (
-    <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+    <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
       {message}
     </div>
   );
@@ -756,7 +717,7 @@ export default function AptitudeTest({
   const backButton = (label: string) => (
     <button
       onClick={() => void backToHome()}
-      className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
+      className="flex items-center gap-2 text-faint hover:text-ink text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
     </button>
@@ -770,11 +731,11 @@ export default function AptitudeTest({
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-4xl font-bold flex items-center gap-3">
-            <ClipboardList size={32} className="text-violet-400" />
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+            <ClipboardList size={24} className="text-brand-ink" />
             {practiceLabel}
           </h1>
-          <p className="text-white/50 mt-2 max-w-2xl">
+          <p className="text-faint mt-2 max-w-2xl">
             {isTechnical
               ? "Practice technical MCQs across core CS topics — a common test independent of any job or company. Pick one topic or take a mixed test. Correct answers stay hidden until you submit."
               : "Practice aptitude for career readiness — a common test independent of any job or company. Pick one section to focus on, or take a mixed test covering Quantitative, Logical Reasoning and Verbal. Correct answers stay hidden until you submit."}
@@ -787,24 +748,24 @@ export default function AptitudeTest({
 
       {/* IN-PROGRESS */}
       {inProgressTests.length > 0 && (
-        <div className="p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
-          <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-            <Clock size={18} className="text-violet-300" /> In progress
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-panel">
+          <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+            <Clock size={18} className="text-brand-ink" /> In progress
           </h2>
           <div className="space-y-3">
             {inProgressTests.map((t) => (
               <div
                 key={t.id}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">{sectionTitle(t.section, practiceType)}</p>
-                  <p className="text-white/50 text-sm">
-                    <span className="text-white/30">
+                  <p className="text-faint text-sm">
+                    <span className="text-faint">
                       {t.time_limit_minutes} min limit
                     </span>
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {t.answered_count} of {t.total_questions} answered • started{" "}
                     {formatDate(t.started_at)}
                   </p>
@@ -812,7 +773,7 @@ export default function AptitudeTest({
                 <Button
                   onClick={() => void resumeTest(t.id)}
                   disabled={resumingId === t.id}
-                  className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                  className="bg-brand hover:bg-brand-hover text-on-brand"
                 >
                   {resumingId === t.id ? (
                     <Loader2 size={16} className="animate-spin" />
@@ -828,14 +789,14 @@ export default function AptitudeTest({
       )}
 
       {/* INSTRUCTIONS */}
-      <div className="p-6 rounded-3xl bg-white/5 border border-white/10">
-        <h2 className="text-xl font-semibold mb-3 flex items-center gap-2">
-          <HelpCircle size={18} className="text-violet-300" /> Before you start
+      <div className="p-6 rounded-xl bg-surface border border-line">
+        <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
+          <HelpCircle size={18} className="text-brand-ink" /> Before you start
         </h2>
-        <ul className="text-white/60 text-sm space-y-2 list-disc pl-5">
+        <ul className="text-soft text-sm space-y-2 list-disc pl-5">
           <li>
             Time limit:{" "}
-            <span className="text-white font-medium">
+            <span className="text-ink font-medium">
               {config?.time_limit_minutes ?? 20} minutes per test.
             </span>
           </li>
@@ -848,7 +809,7 @@ export default function AptitudeTest({
           </li>
           <li>
             You need at least{" "}
-            <span className="text-white font-medium">
+            <span className="text-ink font-medium">
               {config?.pass_percentage ?? 60}%
             </span>{" "}
             to pass.
@@ -862,9 +823,9 @@ export default function AptitudeTest({
       </div>
 
       {/* OPTIONS */}
-      <div className="p-6 rounded-3xl bg-white/5 border border-white/10 flex flex-wrap gap-8">
+      <div className="p-6 rounded-xl bg-surface border border-line flex flex-wrap gap-8">
         <div>
-          <label className="block text-xs uppercase tracking-wider text-white/40 mb-2">
+          <label className="block text-xs text-faint mb-2">
             Difficulty
           </label>
           <div className="flex flex-wrap gap-2">
@@ -875,8 +836,8 @@ export default function AptitudeTest({
                   onClick={() => setDifficulty(level)}
                   className={`px-3 py-1.5 rounded-full border text-xs capitalize transition ${
                     difficulty === level
-                      ? "bg-violet-600 border-violet-500 text-white"
-                      : "bg-white/5 border-white/10 text-white/60 hover:text-white"
+                      ? "bg-brand border-brand text-on-brand"
+                      : "bg-sunken border-line text-soft hover:text-ink"
                   }`}
                 >
                   {level}
@@ -886,7 +847,7 @@ export default function AptitudeTest({
           </div>
         </div>
         <div>
-          <label className="block text-xs uppercase tracking-wider text-white/40 mb-2">
+          <label className="block text-xs text-faint mb-2">
             Questions
           </label>
           <div className="flex flex-wrap gap-2">
@@ -896,8 +857,8 @@ export default function AptitudeTest({
                 onClick={() => setQuestionCount(count)}
                 className={`px-3 py-1.5 rounded-full border text-xs transition ${
                   questionCount === count
-                    ? "bg-blue-600 border-blue-500 text-white"
-                    : "bg-white/5 border-white/10 text-white/60 hover:text-white"
+                    ? "bg-brand border-info/50 text-on-brand"
+                    : "bg-sunken border-line text-soft hover:text-ink"
                 }`}
               >
                 {count}
@@ -906,7 +867,7 @@ export default function AptitudeTest({
             {questionCount !== null && (
               <button
                 onClick={() => setQuestionCount(null)}
-                className="px-3 py-1.5 rounded-full border border-white/10 text-xs text-white/40 hover:text-white"
+                className="px-3 py-1.5 rounded-full border border-line text-xs text-faint hover:text-ink"
               >
                 Default
               </button>
@@ -917,7 +878,7 @@ export default function AptitudeTest({
 
       {/* PRACTICE MODES */}
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Choose a test</h2>
+        <h2 className="text-lg font-semibold mb-4">Choose a test</h2>
         <div className="grid md:grid-cols-2 gap-5">
           {sectionCards.map((card) => {
             const Icon = card.icon;
@@ -933,13 +894,13 @@ export default function AptitudeTest({
                 key={card.key}
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`p-6 rounded-2xl bg-gradient-to-br ${card.gradient} border border-white/10 transition flex flex-col gap-3`}
+                className="p-6 rounded-xl bg-surface border border-line flex flex-col gap-3"
               >
                 <div className="flex items-start justify-between gap-4">
-                  <div className="p-3 rounded-2xl bg-white/10 border border-white/10">
-                    <Icon size={24} className={card.iconColor} />
+                  <div className="grid size-10 place-items-center rounded-lg bg-brand-tint">
+                    <Icon size={20} className="text-brand-ink" />
                   </div>
-                  <span className="text-xs px-2.5 py-1 rounded-full bg-white/10 border border-white/10 text-white/70 whitespace-nowrap">
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-sunken border border-line text-soft whitespace-nowrap">
                     {sectionQuestionCount
                       ? `${sectionQuestionCount} questions`
                       : "Timed test"}{" "}
@@ -948,23 +909,23 @@ export default function AptitudeTest({
                 </div>
                 <div>
                   <h3 className="text-lg font-semibold">{card.title}</h3>
-                  <p className="text-white/40 text-xs uppercase tracking-wider mt-0.5">
+                  <p className="text-faint text-xs mt-0.5">
                     {card.tagline}
                   </p>
-                  <p className="text-white/50 text-sm mt-2 leading-relaxed">
+                  <p className="text-faint text-sm mt-2 leading-relaxed">
                     {card.description}
                   </p>
                 </div>
                 {inProgress ? (
                   <div className="flex items-center justify-between mt-auto">
-                    <span className="text-xs text-white/60 flex items-center gap-1.5">
+                    <span className="text-xs text-soft flex items-center gap-1.5">
                       <Clock size={12} /> In progress
                     </span>
                     <Button
                       size="sm"
                       onClick={() => void resumeTest(inProgress.id)}
                       disabled={resumingId === inProgress.id}
-                      className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                      className="bg-brand hover:bg-brand-hover text-on-brand"
                     >
                       {resumingId === inProgress.id ? (
                         <Loader2 size={14} className="animate-spin" />
@@ -979,7 +940,7 @@ export default function AptitudeTest({
                     size="sm"
                     onClick={() => void startTest(card.key)}
                     disabled={isStarting}
-                    className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto"
+                    className="bg-brand hover:bg-brand-hover text-on-brand mt-auto"
                   >
                     {isStarting ? (
                       <Loader2 size={14} className="animate-spin" />
@@ -997,9 +958,9 @@ export default function AptitudeTest({
 
       {/* PAST ATTEMPTS */}
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Previous attempts</h2>
+        <h2 className="text-lg font-semibold mb-4">Previous attempts</h2>
         {completedTests.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             No completed {practiceLabel.toLowerCase()} tests yet. Your results will appear here.
           </p>
         ) : (
@@ -1009,11 +970,11 @@ export default function AptitudeTest({
                 key={t.id}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">{sectionTitle(t.section, practiceType)}</p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {t.total_questions} questions • completed{" "}
                     {formatDate(t.completed_at)}
                   </p>
@@ -1028,7 +989,7 @@ export default function AptitudeTest({
                       >
                         {t.percentage}%
                       </span>
-                      <span className="block text-[11px] text-white/40 uppercase tracking-wider">
+                      <span className="block text-xs text-faint">
                         {t.passed ? "Passed" : "Failed"}
                       </span>
                     </div>
@@ -1037,7 +998,7 @@ export default function AptitudeTest({
                     size="sm"
                     onClick={() => void viewResult(t)}
                     disabled={viewingId === t.id}
-                    className="bg-white/10 text-white hover:bg-white/20"
+                    className="border border-line-strong bg-surface text-ink hover:bg-sunken"
                   >
                     {viewingId === t.id ? (
                       <Loader2 size={14} className="animate-spin" />
@@ -1050,7 +1011,7 @@ export default function AptitudeTest({
                     onClick={() => void deleteTest(t)}
                     disabled={deletingId === t.id}
                     title={`Delete ${practiceLabel} test`}
-                    className="text-white/40 hover:text-red-400 transition disabled:opacity-50"
+                    className="text-faint hover:text-bad transition disabled:opacity-50"
                   >
                     {deletingId === t.id ? (
                       <Loader2 size={15} className="animate-spin" />
@@ -1071,7 +1032,7 @@ export default function AptitudeTest({
     if (!detail || !currentQuestion) {
       return (
         <div className="space-y-8">
-          <h1 className="text-4xl font-bold">{practiceLabel}</h1>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold">{practiceLabel}</h1>
           <ErrorBanner message={`Could not load the current ${practiceLabel} test.`} />
         </div>
       );
@@ -1091,11 +1052,11 @@ export default function AptitudeTest({
           <span
             className={`flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border ${
               timerDanger
-                ? "bg-red-500/15 border-red-500/30 text-red-300"
-                : "bg-white/10 border-white/10 text-white/70"
+                ? "bg-bad-tint border-bad/25 text-bad"
+                : "bg-sunken border-line text-soft"
             }`}
           >
-            <Clock size={13} className="text-yellow-400" />
+            <Clock size={13} className="text-warn" />
             {timerLeft != null ? formatTime(timerLeft) : "—"}
             {submitting ? (
               <Loader2 size={13} className="animate-spin" />
@@ -1105,28 +1066,28 @@ export default function AptitudeTest({
 
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">{sectionTitle(detail.section, practiceType)}</h1>
-            <p className="text-white/50 mt-1">
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold">{sectionTitle(detail.section, practiceType)}</h1>
+            <p className="text-faint mt-1">
               {detail.time_limit_minutes} minute timer
             </p>
           </div>
-          <span className="text-sm text-white/60">
-            Question <span className="text-white font-semibold">{qNumber}</span>{" "}
+          <span className="text-sm text-soft">
+            Question <span className="text-ink font-semibold">{qNumber}</span>{" "}
             of {detail.total_questions}
           </span>
         </div>
 
         {/* Progress bar */}
         <div>
-          <div className="flex items-center justify-between text-xs text-white/50 mb-1.5">
+          <div className="flex items-center justify-between text-xs text-faint mb-1.5">
             <span>
               {localAnswered} of {detail.total_questions} answered
             </span>
             <span>{Math.round(progress)}%</span>
           </div>
-          <div className="h-2.5 w-full bg-white/10 rounded-full overflow-hidden">
+          <div className="h-2.5 w-full bg-sunken rounded-full overflow-hidden">
             <motion.div
-              className="h-2.5 rounded-full bg-gradient-to-r from-violet-500 to-blue-500"
+              className="h-2.5 rounded-full bg-brand"
               initial={{ width: 0 }}
               animate={{ width: `${progress}%` }}
               transition={{ duration: 0.5 }}
@@ -1137,7 +1098,7 @@ export default function AptitudeTest({
         {actionError && <ErrorBanner message={actionError} />}
 
         {timerDanger && !submitting && (
-          <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-300 text-sm">
+          <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
             Less than a minute left — your answers will be auto-submitted when
             the timer runs out.
           </div>
@@ -1176,7 +1137,7 @@ export default function AptitudeTest({
             variant="outline"
             onClick={() => void goTo(currentIndex - 1)}
             disabled={isFirst || saving || submitting}
-            className="border-white/15 text-white/70 hover:bg-white/5"
+            className="border-line-strong text-soft hover:bg-sunken"
           >
             <ChevronLeft size={16} />
             {saving ? (
@@ -1190,7 +1151,7 @@ export default function AptitudeTest({
               <Button
                 onClick={() => void goTo(currentIndex + 1)}
                 disabled={saving || submitting}
-                className="bg-white/10 text-white hover:bg-white/15"
+                className="border border-line-strong bg-surface text-ink hover:bg-sunken"
               >
                 Next
                 <ChevronRight size={16} />
@@ -1199,7 +1160,7 @@ export default function AptitudeTest({
             <Button
               onClick={() => void submitTest(false)}
               disabled={submitting || saving || timerLeft === 0}
-              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+              className="bg-brand hover:bg-brand-hover text-on-brand"
             >
               {submitting ? (
                 <>
@@ -1226,7 +1187,7 @@ export default function AptitudeTest({
           {backButton("Back")}
           <Button
             onClick={() => void backToHome()}
-            className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            className="bg-brand hover:bg-brand-hover text-on-brand"
           >
             <RotateCcw size={16} /> Start New Test
           </Button>
@@ -1234,26 +1195,26 @@ export default function AptitudeTest({
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-4xl font-bold flex items-center gap-3">
-              <Trophy size={32} className="text-yellow-400" /> Test Result
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+              <Trophy size={24} className="text-warn" /> Test Result
             </h1>
-            <p className="text-white/50 mt-2">
+            <p className="text-faint mt-2">
               {sectionTitle(detail?.section, practiceType)} · {practiceLabel} Practice
             </p>
           </div>
           {res && (
             <div className="text-right">
-              <span className="text-white/50 text-sm block">
+              <span className="text-faint text-sm block">
                 Score {res.score}/{res.total}
               </span>
-              <span className={`text-5xl font-bold ${percentageColor(res.percentage)}`}>
+              <span className={`text-4xl font-bold ${percentageColor(res.percentage)}`}>
                 {res.percentage}%
               </span>
               <span
                 className={`block mt-1 text-xs px-3 py-1 rounded-full inline-flex items-center gap-1.5 ${
                   res.passed
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-red-500/15 text-red-300"
+                    ? "bg-good-tint text-good"
+                    : "bg-bad-tint text-bad"
                 }`}
               >
                 {res.passed ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
@@ -1272,13 +1233,13 @@ export default function AptitudeTest({
             className="space-y-6"
           >
             {res.expired && (
-              <div className="p-4 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm">
+              <div className="p-4 rounded-lg bg-warn-tint border border-warn/25 text-warn text-sm">
                 The timer ran out, so this attempt was auto-submitted. Answers
                 saved before the deadline were scored.
               </div>
             )}
             {res.used_fallback && (
-              <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
+              <div className="p-4 rounded-lg bg-sunken border border-line text-soft text-sm">
                 {res.generated_by === "llm"
                   ? "This practice test was generated by the AI model."
                   : `These practice questions come from the built-in ${practiceLabel.toLowerCase()} question bank.`}
@@ -1288,27 +1249,27 @@ export default function AptitudeTest({
 
             {/* Stat cards */}
             <div className="grid sm:grid-cols-3 gap-4">
-              <div className="p-5 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
-                <p className="text-[11px] uppercase tracking-wider text-emerald-300 mb-1 flex items-center gap-1.5">
+              <div className="p-5 rounded-xl bg-good-tint border border-good/25">
+                <p className="text-xs text-good mb-1 flex items-center gap-1.5">
                   <CheckCircle2 size={13} /> Correct
                 </p>
-                <p className="text-3xl font-bold text-emerald-400">
+                <p className="text-3xl font-bold text-good">
                   {res.correct_count}
                 </p>
               </div>
-              <div className="p-5 rounded-2xl bg-red-500/5 border border-red-500/20">
-                <p className="text-[11px] uppercase tracking-wider text-red-300 mb-1 flex items-center gap-1.5">
+              <div className="p-5 rounded-xl bg-bad-tint border border-bad/25">
+                <p className="text-xs text-bad mb-1 flex items-center gap-1.5">
                   <XCircle size={13} /> Incorrect
                 </p>
-                <p className="text-3xl font-bold text-red-400">
+                <p className="text-3xl font-bold text-bad">
                   {res.incorrect_count}
                 </p>
               </div>
-              <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
-                <p className="text-[11px] uppercase tracking-wider text-white/40 mb-1 flex items-center gap-1.5">
+              <div className="p-5 rounded-xl bg-surface border border-line">
+                <p className="text-xs text-faint mb-1 flex items-center gap-1.5">
                   <Clock size={13} /> Unanswered
                 </p>
-                <p className="text-3xl font-bold text-white/70">
+                <p className="text-3xl font-bold text-soft">
                   {res.unanswered_count}
                 </p>
               </div>
@@ -1316,7 +1277,7 @@ export default function AptitudeTest({
 
             {/* Category-wise performance */}
             {res.category_performance.length > 0 ? (
-              <div className="p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-6 rounded-xl bg-surface border border-line">
                 <h2 className="text-lg font-semibold mb-4">
                   Performance by section
                 </h2>
@@ -1325,30 +1286,30 @@ export default function AptitudeTest({
                     <BarChart data={res.category_performance}>
                       <CartesianGrid
                         strokeDasharray="3 3"
-                        stroke="rgba(255,255,255,0.08)"
+                        stroke="var(--rc-line)"
                       />
                       <XAxis
                         dataKey="category"
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="var(--rc-line-strong)"
+                        tick={{ fill: "var(--rc-soft)", fontSize: 12 }}
                         tickFormatter={(value) => categoryLabel(String(value))}
                         interval={0}
                       />
                       <YAxis
                         domain={[0, 100]}
                         unit="%"
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="var(--rc-line-strong)"
+                        tick={{ fill: "var(--rc-soft)", fontSize: 12 }}
                       />
                       <Tooltip
-                        cursor={{ fill: "rgba(255,255,255,0.05)" }}
+                        cursor={{ fill: "var(--rc-sunken)" }}
                         contentStyle={{
-                          backgroundColor: "#1e293b",
-                          border: "1px solid rgba(255,255,255,0.1)",
-                          borderRadius: 12,
-                          color: "#f1f5f9",
+                          backgroundColor: "var(--rc-surface)",
+                          border: "1px solid var(--rc-line-strong)",
+                          borderRadius: 8,
+                          color: "var(--rc-ink)",
                         }}
-                        labelStyle={{ color: "#cbd5e1" }}
+                        labelStyle={{ color: "var(--rc-soft)" }}
                         formatter={(value) => [
                           `${value ?? 0}%`,
                           "Correct",
@@ -1371,7 +1332,7 @@ export default function AptitudeTest({
                 </div>
               </div>
             ) : (
-              <p className="text-white/50">
+              <p className="text-faint">
                 No questions were answered, so no category breakdown is
                 available.
               </p>
@@ -1380,7 +1341,7 @@ export default function AptitudeTest({
             <div className="flex flex-wrap justify-end">
               <Button
                 onClick={() => void backToHome()}
-                className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                className="bg-brand hover:bg-brand-hover text-on-brand"
               >
                 <RotateCcw size={16} /> Start New Test
               </Button>
@@ -1397,7 +1358,7 @@ export default function AptitudeTest({
 
   if (view === "loading") {
     return (
-      <div className="flex items-center gap-3 text-white/60 py-16">
+      <div className="flex items-center gap-3 text-soft py-16">
         <Loader2 size={20} className="animate-spin" />
         Loading your {practiceLabel.toLowerCase()} tests...
       </div>

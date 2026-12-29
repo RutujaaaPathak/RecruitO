@@ -1,7 +1,8 @@
 // RecruitO ranking incident history
 import { useState } from "react";
 import { RequestState } from "./AdminData";
-import { button, panel, useAdmin } from "./adminRequests";
+import { button, useAdmin, when } from "./adminRequests";
+import { Notice, Panel, PanelHeader, Tag } from "../../components/system";
 
 type Reading = { type:string; source:string; model:string; metric:string;
   value?:number; limit?:number; scenario?:string; report?:string; previous?:number };
@@ -9,43 +10,27 @@ type Incident = {id:number; opened:string; observed:string; resolved:string|null
   initial:Reading; latest:Reading; deliveries:Record<string,number>};
 type History = {available:boolean; checked:string|null; healthy:boolean;
   enabled:boolean; total:number; items:Incident[]};
-const when=(value:string)=>new Date(value).toLocaleString();
 const reading=(a:Reading)=>[a.metric,a.value?.toFixed(3),a.scenario].filter(Boolean).join(" · ");
 
 export default function MLHistory(){
   const [page,setPage]=useState(1);
   const {data,error,reload}=useAdmin<History>("ml-incidents?page="+page+"&size=10",60000);
   if(!data) return <RequestState error={error} reload={reload}/>;
-  if(!data.available) return <p className={panel}>Incident history unavailable. Check database migration 0027.</p>;
-  return <section className={panel+" space-y-3 text-sm"}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-lg font-semibold">Incident history · {data.total}</h2>
-      <button className={button} onClick={reload}>Refresh history</button>
-    </div>
-    <div className="flex flex-wrap gap-3">
-      <span className={data.healthy?"text-emerald-300":"text-amber-300"}>{data.healthy?"Monitor running":"Heartbeat overdue"}</span>
-      <span>{data.checked?"Last successful scan · "+when(data.checked):"Waiting for first scan"}</span>
-      <span className="text-slate-300">Email {data.enabled?"enabled":"disabled"}</span>
-    </div>
-    {!data.items.length && <p className="text-slate-400">No recorded incidents on this page.</p>}
-    {data.items.map(i=><details key={i.id} className="rounded-xl bg-slate-950/60 p-3">
-      <summary className="cursor-pointer break-words">
-        <span className={i.resolved?"text-emerald-300":"text-amber-300"}>{i.resolved?"Resolved":"Open"}</span>
-        {" · #"+i.id+" · "+i.latest.source+" · "+i.latest.model+" · "+i.latest.type+" · "+when(i.opened)}
-        {!!i.deliveries.failed && <strong className="text-rose-300"> · Email delivery failed</strong>}
-      </summary>
-      <div className="mt-3 space-y-1 text-slate-300">
-        <p>Opening reading · {reading(i.initial)}</p>
-        <p>Latest reading · {reading(i.latest)}</p>
-        <p>Last observed · {when(i.observed)}</p>
-        {i.resolved && <p>Resolved · {when(i.resolved)}</p>}
-        <p>Email events · {Object.entries(i.deliveries).map(([state,n])=>n+" "+state).join(", ")||"None queued"}</p>
-      </div>
-    </details>)}
-    {(page>1||data.total>10) && <div className="flex items-center gap-3">
-      <button className={button} disabled={page<=1} onClick={()=>setPage(page-1)}>Previous</button>
+  if(!data.available) return <Notice tone="warn">Incident history unavailable. Check database migration 0027.</Notice>;
+  return <Panel aria-labelledby="incidents" className="pb-5 text-sm">
+    <PanelHeader id="incidents" title={"Incident history ("+data.total.toLocaleString()+")"}><button type="button" className={button} onClick={reload}>Refresh history</button></PanelHeader>
+    <p className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 pb-4 pt-1 text-soft"><Tag tone={data.healthy?"good":"warn"}>{data.healthy?"Monitor running":"Heartbeat overdue"}</Tag>
+      {data.checked?"Last scan "+when(data.checked):"Waiting for first scan"}, email {data.enabled?"enabled":"disabled"}</p>
+    {!data.items.length && <p className="px-5 text-soft">No recorded incidents on this page.</p>}
+    <ul className="divide-y divide-line border-t border-line">{data.items.map(i=><li key={i.id}><details className="px-5 py-3.5">
+      <summary className="rc-focus cursor-pointer rounded [overflow-wrap:anywhere]"><span className="ml-1 inline-flex flex-wrap items-center gap-2 align-middle"><Tag tone={i.resolved?"good":"warn"}>{i.resolved?"Resolved":"Open"}</Tag><b className="font-medium first-letter:uppercase">{i.latest.type}, {i.latest.model}</b><span className="text-faint">no. {i.id}, {i.latest.source} data, {when(i.opened)}</span>
+        {!!i.deliveries.failed && <Tag tone="bad">Email delivery failed</Tag>}</span></summary>
+      <dl className="mt-3 grid gap-x-6 gap-y-1.5 pl-4 sm:grid-cols-[10rem_1fr]">{([["Opening reading",reading(i.initial)],["Latest reading",reading(i.latest)],["Last observed",when(i.observed)],i.resolved && ["Resolved",when(i.resolved)],["Email events",Object.entries(i.deliveries).map(([state,n])=>n+" "+state).join(", ")||"None queued"]] as const).map(x=>x && <div key={x[0]} className="contents"><dt className="text-faint">{x[0]}</dt><dd>{x[1]}</dd></div>)}</dl>
+    </details></li>)}</ul>
+    {(page>1||data.total>10) && <div className="flex items-center gap-3 border-t border-line px-5 pt-4 text-soft">
+      <button type="button" className={button} disabled={page<=1} onClick={()=>setPage(page-1)}>Previous</button>
       Page {page}
-      <button className={button} disabled={page*10>=data.total} onClick={()=>setPage(page+1)}>Next</button>
+      <button type="button" className={button} disabled={page*10>=data.total} onClick={()=>setPage(page+1)}>Next</button>
     </div>}
-  </section>;
+  </Panel>;
 }

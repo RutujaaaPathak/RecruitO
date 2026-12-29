@@ -7,7 +7,7 @@ import logging
 
 # Load environment variables before importing any module that reads them,
 # anchored to the project root so it works regardless of the working directory.
-from app.config import load_env, cors_origins
+from app.config import load_env, cors_origins, production, production_problems
 
 load_env()
 
@@ -44,39 +44,63 @@ from app.routes import (
     code_similarity,
     roadmap,
     adaptive_learning,
+    projects,
+    resume_workspace,
+    job_discovery,
+    hiring_company,
+    hiring_candidate,
+    executions,
+    admin_execution,
+    health,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s  %(name)-20s  %(levelname)-7s  %(message)s",
-)
-logging.getLogger("recruito").setLevel(logging.INFO)
+from app.execution import observe, runtime
 
+observe.logs()
+
+from app.services import semantic_matcher
 from app.services.ml_worker import lifespan as ml_lifespan
 
-from app.services.recruitment_scheduler import tick as data_tick
-from app.services.ml_worker import loop
+from app.background import inline, threads
+from app.execution import metrics
 from contextlib import asynccontextmanager
-from threading import Event, Thread
+from threading import Event
 import asyncio
 
 
 @asynccontextmanager
 async def lifespan(app):
+    if production() and (problems := production_problems()):
+        raise RuntimeError("The server did not start. Correct these settings:\n- " + "\n- ".join(problems))
     # Only a starting server may change the schema, and never ahead of a pending migration.
     await asyncio.to_thread(prepare,engine,models.Base.metadata)
-    async with ml_lifespan(app):
-        stop = Event()
-        worker = Thread(target=loop,args=(stop,data_tick,5),daemon=True,name="recruitment-etl")
-        worker.start()
+    semantic_matcher.preload()
+    if not inline():
+        # Another process does the background work: python -m app.background
+        await asyncio.to_thread(runtime.start)
         try:
             yield
         finally:
+            await asyncio.to_thread(runtime.stop)
+        return
+    async with ml_lifespan(app):
+        stop = Event()
+        workers = threads(stop)
+        for worker in workers:
+            worker.start()
+        try:
+            await asyncio.to_thread(runtime.start)
+            yield
+        finally:
+            await asyncio.to_thread(runtime.stop)
             stop.set()
-            await asyncio.to_thread(worker.join,35)
+            for worker in workers:
+                await asyncio.to_thread(worker.join,35)
 
 
-app = FastAPI(lifespan=lifespan)
+# The API's own documentation pages are for developers. A public server does not show them.
+app = FastAPI(lifespan=lifespan, **(dict(docs_url=None, redoc_url=None, openapi_url=None) if production() else {}))
+app.add_middleware(metrics.Middleware)
 
 # Enable CORS (VERY IMPORTANT for frontend connection)
 app.add_middleware(
@@ -85,6 +109,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After", "X-Request-ID"],
 )
 
 # Include routes
@@ -117,6 +142,14 @@ app.include_router(company_assessment_results.router)
 app.include_router(code_similarity.router)
 app.include_router(roadmap.router)
 app.include_router(adaptive_learning.router)
+app.include_router(projects.router)
+app.include_router(resume_workspace.router)
+app.include_router(job_discovery.router)
+app.include_router(hiring_candidate.router)
+app.include_router(hiring_company.router)
+app.include_router(executions.router)
+app.include_router(admin_execution.router)
+app.include_router(health.router)
 
 @app.get("/")
 def read_root():

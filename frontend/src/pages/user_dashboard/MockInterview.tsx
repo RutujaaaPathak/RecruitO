@@ -1,3 +1,4 @@
+import { apiDate } from "@/lib/datetime";
 import VideoAnswerRecorder, { InterviewCamera, type Transcript } from "./VideoAnswerRecorder";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -167,7 +168,7 @@ function errMessage(e: unknown, fallback: string): string {
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, {
+  return apiDate(iso).toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -175,15 +176,15 @@ function formatDate(iso: string | null): string {
 }
 
 function scoreColor(score: number): string {
-  if (score >= 8) return "text-green-400";
-  if (score >= 5) return "text-yellow-400";
-  return "text-red-400";
+  if (score >= 8) return "text-good";
+  if (score >= 5) return "text-warn";
+  return "text-bad";
 }
 
 function scoreFill(score: number): string {
-  if (score >= 8) return "#34d399";
-  if (score >= 5) return "#fbbf24";
-  return "#f87171";
+  if (score >= 8) return "var(--rc-good)";
+  if (score >= 5) return "var(--rc-warn)";
+  return "var(--rc-bad)";
 }
 
 function listOutFromDetail(detail: MockInterviewDetailOut): MockInterviewListOut {
@@ -474,7 +475,7 @@ function InterviewRound({ round }: { round: Round }) {
   // -------------------------------------------------------------------------
 
   const ErrorBanner = ({ message }: { message: string }) => (
-    <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+    <div className="p-4 rounded-lg bg-bad-tint border border-bad/25 text-bad text-sm">
       {message}
     </div>
   );
@@ -486,10 +487,10 @@ function InterviewRound({ round }: { round: Round }) {
   }) => {
     if (question.sources.length === 0) return null;
     return (
-      <div className="mt-4 border-t border-white/10 pt-3">
+      <div className="mt-4 border-t border-line pt-3">
         <button
           onClick={() => setExpandedSources((prev) => !prev)}
-          className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-white/40 hover:text-white/70 transition"
+          className="flex items-center gap-1.5 text-xs text-faint hover:text-soft transition"
         >
           <span>Resume context · {question.sources.length}</span>
           <ChevronDown
@@ -502,19 +503,19 @@ function InterviewRound({ round }: { round: Round }) {
             {question.sources.map((src) => (
               <div
                 key={src.chunk_id}
-                className="p-2.5 rounded-xl bg-white/5 border border-white/10"
+                className="p-2.5 rounded-lg bg-sunken border border-line"
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300">
+                  <span className="text-xs px-1.5 py-0.5 rounded bg-brand-tint text-brand-ink">
                     {src.section ?? "Resume"}
                   </span>
                   {src.score != null && (
-                    <span className="text-[10px] text-white/40">
+                    <span className="text-xs text-faint">
                       relevance {src.score}%
                     </span>
                   )}
                 </div>
-                <p className="text-white/60 text-xs whitespace-pre-wrap">
+                <p className="text-soft text-xs whitespace-pre-wrap">
                   {src.content}
                 </p>
               </div>
@@ -529,7 +530,7 @@ function InterviewRound({ round }: { round: Round }) {
     <button
       onClick={() => void backToHome()}
       disabled={submitting || ending || recordingBusy}
-      className="flex items-center gap-2 text-white/50 hover:text-white text-sm transition"
+      className="flex items-center gap-2 text-faint hover:text-ink text-sm transition"
     >
       <ArrowLeft size={16} /> {label}
     </button>
@@ -543,16 +544,16 @@ function InterviewRound({ round }: { round: Round }) {
     <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-4xl font-bold flex items-center gap-3">
-            <Sparkles size={32} className="text-violet-400" />
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+            <Sparkles size={24} className="text-brand-ink" />
             {title}
           </h1>
-          <p className="text-white/50 mt-2">
+          <p className="text-faint mt-2">
             Allow camera and microphone access. Record each answer, check the transcript and retake
-            if needed. Gemini evaluates the redacted transcript on submission. Audio stays local.
+            if needed. An outside AI service evaluates the redacted transcript on submission. Audio stays local.
           </p>
           {round === "hr" && (
-            <Link className="inline-block mt-3 text-violet-300 underline" to="/dashboard/video-interview?type=hr">
+            <Link className="inline-block mt-3 text-brand-ink underline" to="/dashboard/video-interview?type=hr">
               Open HR video practice and reports
             </Link>
           )}
@@ -564,22 +565,22 @@ function InterviewRound({ round }: { round: Round }) {
 
       {/* ACTIVE SESSIONS */}
       {inProgressSessions.length > 0 && (
-        <div className="p-4 sm:p-6 rounded-3xl bg-gradient-to-r from-violet-900/30 to-blue-800/20 border border-white/10 shadow-2xl">
-          <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-            <Clock size={18} className="text-violet-300" /> In progress
+        <div className="p-4 sm:p-6 rounded-xl bg-surface border border-line shadow-panel">
+          <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+            <Clock size={18} className="text-brand-ink" /> In progress
           </h2>
           <div className="space-y-3">
             {inProgressSessions.map((s) => (
               <div
                 key={s.id}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">{s.job_title || "Role"}</p>
-                  <p className="text-white/50 text-sm">
+                  <p className="text-faint text-sm">
                     {s.company_name || "Company"}
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {s.answered_count} of {s.max_questions} answered • started{" "}
                     {formatDate(s.started_at)}
                   </p>
@@ -587,7 +588,7 @@ function InterviewRound({ round }: { round: Round }) {
                 <Button
                   onClick={() => void resumeInterview(s.id)}
                   disabled={resumingId === s.id}
-                  className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                  className="bg-brand hover:bg-brand-hover text-on-brand"
                 >
                   {resumingId === s.id ? (
                     <Loader2 size={16} className="animate-spin" />
@@ -604,9 +605,9 @@ function InterviewRound({ round }: { round: Round }) {
 
       {/* APPLICATIONS */}
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Pick an application</h2>
+        <h2 className="text-lg font-semibold mb-4">Pick an application</h2>
         {apps.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             You don't have any applications yet. Apply to a job first so the AI
             can interview you for it.
           </p>
@@ -621,16 +622,16 @@ function InterviewRound({ round }: { round: Round }) {
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: index * 0.05 }}
-                  className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 transition flex flex-col gap-3"
+                  className="p-4 sm:p-6 rounded-xl bg-surface border border-line hover:bg-sunken transition flex flex-col gap-3"
                 >
                   <div>
                     <h3 className="text-lg font-semibold">
                       {app.job_title || "Role"}
                     </h3>
-                    <p className="text-white/60 text-sm">
+                    <p className="text-soft text-sm">
                       {app.company_name || "Company"}
                     </p>
-                    <p className="text-white/40 text-xs mt-1">
+                    <p className="text-faint text-xs mt-1">
                       Applied {formatDate(app.created_at)}
                       {app.match_score != null
                         ? ` • ATS ${app.match_score}%`
@@ -639,14 +640,14 @@ function InterviewRound({ round }: { round: Round }) {
                   </div>
                   {inProgress ? (
                     <div className="flex items-center justify-between mt-auto">
-                      <span className="text-xs text-violet-300 flex items-center gap-1.5">
+                      <span className="text-xs text-brand-ink flex items-center gap-1.5">
                         <Clock size={12} /> In progress
                       </span>
                       <Button
                         size="sm"
                         onClick={() => void resumeInterview(inProgress.id)}
                         disabled={resumingId === inProgress.id}
-                        className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                        className="bg-brand hover:bg-brand-hover text-on-brand"
                       >
                         {resumingId === inProgress.id ? (
                           <Loader2 size={14} className="animate-spin" />
@@ -661,7 +662,7 @@ function InterviewRound({ round }: { round: Round }) {
                       size="sm"
                       onClick={() => void startInterview(app.id)}
                       disabled={startingId !== null}
-                      className="bg-gradient-to-r from-violet-600 to-blue-600 text-white mt-auto"
+                      className="bg-brand hover:bg-brand-hover text-on-brand mt-auto"
                     >
                       {isStarting ? (
                         <Loader2 size={14} className="animate-spin" />
@@ -680,9 +681,9 @@ function InterviewRound({ round }: { round: Round }) {
 
       {/* PAST SESSIONS */}
       <div>
-        <h2 className="text-2xl font-semibold mb-4">Previous sessions</h2>
+        <h2 className="text-lg font-semibold mb-4">Previous sessions</h2>
         {completedSessions.length === 0 ? (
-          <p className="text-white/50">
+          <p className="text-faint">
             No completed interviews yet. Your reports will appear here.
           </p>
         ) : (
@@ -692,16 +693,16 @@ function InterviewRound({ round }: { round: Round }) {
                 key={s.id}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                className="p-5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+                className="p-5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-4"
               >
                 <div>
                   <p className="font-semibold">
                     {s.job_title || "Role"}
-                    <span className="ml-2 text-white/40 text-sm font-normal">
+                    <span className="ml-2 text-faint text-sm font-normal">
                       {s.company_name || "Company"}
                     </span>
                   </p>
-                  <p className="text-white/40 text-xs mt-1">
+                  <p className="text-faint text-xs mt-1">
                     {s.answered_count} of {s.max_questions} answered •{" "}
                     completed {formatDate(s.completed_at)}
                   </p>
@@ -718,7 +719,7 @@ function InterviewRound({ round }: { round: Round }) {
                     size="sm"
                     onClick={() => void viewReport(s)}
                     disabled={reportLoadingId === s.id}
-                    className="bg-white/10 text-white hover:bg-white/20"
+                    className="border border-line-strong bg-surface text-ink hover:bg-sunken"
                   >
                     {reportLoadingId === s.id ? (
                       <Loader2 size={14} className="animate-spin" />
@@ -731,7 +732,7 @@ function InterviewRound({ round }: { round: Round }) {
                     onClick={() => void deleteSession(s)}
                     disabled={deletingId === s.id}
                     title="Delete session"
-                    className="text-white/40 hover:text-red-400 transition disabled:opacity-50"
+                    className="text-faint hover:text-bad transition disabled:opacity-50"
                   >
                     {deletingId === s.id ? (
                       <Loader2 size={15} className="animate-spin" />
@@ -752,7 +753,7 @@ function InterviewRound({ round }: { round: Round }) {
     if (!detail || !currentQuestion) {
       return (
         <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
-          <h1 className="text-2xl sm:text-4xl font-bold">Mock Interview</h1>
+          <h1 className="text-2xl tracking-[-0.02em] font-semibold">Mock Interview</h1>
           <ErrorBanner message="Could not load the current interview." />
         </div>
       );
@@ -766,39 +767,39 @@ function InterviewRound({ round }: { round: Round }) {
       <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           {backButton("Back to sessions")}
-          <span className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-white/10 text-white/70 border border-white/10">
-            <Clock size={13} className="text-yellow-400" /> {title} in progress
+          <span className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-sunken text-soft border border-line">
+            <Clock size={13} className="text-warn" /> {title} in progress
           </span>
         </div>
 
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">{detail.job_title || "Role"}</h1>
-            <p className="text-white/50 mt-1">
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold">{detail.job_title || "Role"}</h1>
+            <p className="text-faint mt-1">
               {detail.company_name || "Company"}
               {detail.model_used && detail.model_used !== "none"
                 ? ` • grounded with ${detail.model_used}`
                 : ""}
             </p>
           </div>
-          <span className="text-sm text-white/60">
+          <span className="text-sm text-soft">
             Question{" "}
-            <span className="text-white font-semibold">{qNumber}</span> of{" "}
+            <span className="text-ink font-semibold">{qNumber}</span> of{" "}
             {detail.max_questions}
           </span>
         </div>
 
         {/* Progress bar */}
         <div>
-          <div className="flex items-center justify-between text-xs text-white/50 mb-1.5">
+          <div className="flex items-center justify-between text-xs text-faint mb-1.5">
             <span>
               {answeredCount} of {detail.max_questions} answered
             </span>
             <span>{Math.round(progress)}%</span>
           </div>
-          <div className="h-2.5 w-full bg-white/10 rounded-full overflow-hidden">
+          <div className="h-2.5 w-full bg-sunken rounded-full overflow-hidden">
             <motion.div
-              className="h-2.5 rounded-full bg-gradient-to-r from-violet-500 to-blue-500"
+              className="h-2.5 rounded-full bg-brand"
               initial={{ width: 0 }}
               animate={{ width: `${progress}%` }}
               transition={{ duration: 0.5 }}
@@ -815,14 +816,14 @@ function InterviewRound({ round }: { round: Round }) {
             ref={nextQuestionRef}
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-4 sm:p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20"
+            className="p-4 sm:p-6 rounded-xl bg-good-tint border border-good/25"
           >
             <div className="flex flex-wrap gap-2 items-center justify-between mb-3">
-              <h3 className="font-semibold text-emerald-300 flex items-center gap-2">
+              <h3 className="font-semibold text-good flex items-center gap-2">
                 <CheckCircle2 size={17} />
                 Answered · Question{" "}
                 {lastAnswered.question.question_index + 1}
-                <span className="text-white/40 text-sm font-normal">
+                <span className="text-faint text-sm font-normal">
                   {categoryLabel(lastAnswered.question.category)}
                 </span>
               </h3>
@@ -842,7 +843,7 @@ function InterviewRound({ round }: { round: Round }) {
                   block: "start",
                 })
               }
-              className="mt-4 flex items-center gap-2 text-sm text-white/70 hover:text-white transition"
+              className="mt-4 flex items-center gap-2 text-sm text-soft hover:text-ink transition"
             >
               Next Question <ChevronDown size={15} className="rotate-180" />
             </button>
@@ -854,33 +855,33 @@ function InterviewRound({ round }: { round: Round }) {
           ref={questionCard}
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10"
+          className="p-4 sm:p-6 rounded-xl bg-surface border border-line"
         >
           <div className="flex flex-wrap items-center gap-2 mb-4">
-            <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-300">
+            <span className="text-xs px-2.5 py-1 rounded-full bg-brand-tint text-brand-ink">
               {categoryLabel(currentQuestion.category)}
             </span>
             {currentQuestion.generated_by === "fallback" && (
-              <span className="text-[11px] uppercase tracking-wider px-2.5 py-1 rounded-full bg-yellow-500/15 text-yellow-300">
+              <span className="text-xs px-2.5 py-1 rounded-full bg-warn-tint text-warn">
                 Fallback question
               </span>
             )}
           </div>
 
-          <h2 className="text-xl leading-relaxed font-medium flex gap-3">
-            <MessageSquare size={22} className="text-violet-400 shrink-0 mt-1" />
+          <h2 className="text-lg leading-relaxed font-medium flex gap-3">
+            <MessageSquare size={22} className="text-brand-ink shrink-0 mt-1" />
             <span>{currentQuestion.question_text}</span>
           </h2>
 
           {currentQuestion.notice && (
-            <p className="mt-3 text-yellow-400/90 text-xs">
+            <p className="mt-3 text-warn text-xs">
               {currentQuestion.notice}
             </p>
           )}
 
           <SourcesSection question={currentQuestion} />
 
-          <p className="mt-4 text-sm text-white/60">
+          <p className="mt-4 text-sm text-soft">
             {round === "hr" ? "Describe the situation, your actions and the outcome." :
               "Explain your approach, why you chose it and how you would verify it."}
             {" "}Submitted answers are saved and cannot be edited.
@@ -899,7 +900,7 @@ function InterviewRound({ round }: { round: Round }) {
               <Button
                 type="submit"
                 disabled={submitDisabled}
-                className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                className="bg-brand hover:bg-brand-hover text-on-brand"
               >
                 {submitting ? (
                   <>
@@ -923,7 +924,7 @@ function InterviewRound({ round }: { round: Round }) {
               }
             }}
             disabled={ending || submitting || recordingBusy}
-            className="border-red-500/30 text-red-300 hover:bg-red-500/10"
+            className="border-bad/25 text-bad hover:bg-bad-tint"
           >
             {ending ? (
               <Loader2 size={16} className="animate-spin" />
@@ -944,7 +945,7 @@ function InterviewRound({ round }: { round: Round }) {
           {backButton("Back")}
           <Button
             onClick={() => void backToHome()}
-            className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            className="bg-brand hover:bg-brand-hover text-on-brand"
           >
             <RotateCcw size={16} /> Start New Interview
           </Button>
@@ -952,19 +953,19 @@ function InterviewRound({ round }: { round: Round }) {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl sm:text-4xl font-bold flex items-center gap-3">
-              <Trophy size={32} className="text-yellow-400" /> {title} Report
+            <h1 className="text-2xl tracking-[-0.02em] font-semibold flex items-center gap-3">
+              <Trophy size={24} className="text-warn" /> {title} Report
             </h1>
-            <p className="text-white/50 mt-2">
+            <p className="text-faint mt-2">
               {detail?.job_title || "Role"} · {detail?.company_name || "Company"}
             </p>
           </div>
           {rep && (
             <div className="text-right">
-              <span className="text-white/50 text-sm block">Overall score</span>
-              <span className={`text-5xl font-bold ${scoreColor(rep.overall_score)}`}>
+              <span className="text-faint text-sm block">Overall score</span>
+              <span className={`text-4xl font-bold ${scoreColor(rep.overall_score)}`}>
                 {rep.overall_score}
-                <span className="text-xl text-white/40">/10</span>
+                <span className="text-xl text-faint">/10</span>
               </span>
             </div>
           )}
@@ -980,14 +981,14 @@ function InterviewRound({ round }: { round: Round }) {
           >
             {detail && <AnswerReview items={detail.answered} />}
             {rep.notice && (
-              <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-white/60 text-sm">
+              <div className="p-4 rounded-lg bg-sunken border border-line text-soft text-sm">
                 {rep.notice}
               </div>
             )}
 
             {/* Category scores */}
             {rep.category_scores.length > 0 ? (
-              <div className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-4 sm:p-6 rounded-xl bg-surface border border-line">
                 <h2 className="text-lg font-semibold mb-4">
                   Scores by category
                 </h2>
@@ -1003,29 +1004,29 @@ function InterviewRound({ round }: { round: Round }) {
                     <BarChart data={rep.category_scores}>
                       <CartesianGrid
                         strokeDasharray="3 3"
-                        stroke="rgba(255,255,255,0.08)"
+                        stroke="var(--rc-line)"
                       />
                       <XAxis
                         dataKey="category"
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="var(--rc-line-strong)"
+                        tick={{ fill: "var(--rc-soft)", fontSize: 12 }}
                         tickFormatter={(value) => categoryLabel(String(value))}
                         interval={0}
                       />
                       <YAxis
                         domain={[0, 10]}
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="var(--rc-line-strong)"
+                        tick={{ fill: "var(--rc-soft)", fontSize: 12 }}
                       />
                       <Tooltip
-                        cursor={{ fill: "rgba(255,255,255,0.05)" }}
+                        cursor={{ fill: "var(--rc-sunken)" }}
                         contentStyle={{
-                          backgroundColor: "#1e293b",
-                          border: "1px solid rgba(255,255,255,0.1)",
+                          backgroundColor: "var(--rc-surface)",
+                          border: "1px solid var(--rc-line-strong)",
                           borderRadius: 12,
-                          color: "#f1f5f9",
+                          color: "var(--rc-ink)",
                         }}
-                        labelStyle={{ color: "#cbd5e1" }}
+                        labelStyle={{ color: "var(--rc-soft)" }}
                         formatter={(value) => [`${value}/10`, "Score"]}
                         labelFormatter={(label) =>
                           categoryLabel(String(label))
@@ -1041,7 +1042,7 @@ function InterviewRound({ round }: { round: Round }) {
                 </div>
               </div>
             ) : (
-              <p className="text-white/50">
+              <p className="text-faint">
                 No questions were answered, so no category breakdown is
                 available.
               </p>
@@ -1049,23 +1050,23 @@ function InterviewRound({ round }: { round: Round }) {
 
             {/* Summary */}
             {rep.summary && (
-              <div className="p-4 sm:p-6 rounded-2xl bg-white/5 border border-white/10">
+              <div className="p-4 sm:p-6 rounded-xl bg-surface border border-line">
                 <h2 className="text-lg font-semibold mb-2">Summary</h2>
-                <p className="text-white/70 leading-relaxed">{rep.summary}</p>
+                <p className="text-soft leading-relaxed">{rep.summary}</p>
               </div>
             )}
 
             <div className="grid md:grid-cols-2 gap-6">
               {/* Strengths */}
               {rep.strengths.length > 0 && (
-                <div className="p-4 sm:p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
-                  <h2 className="text-lg font-semibold mb-3 text-emerald-300 flex items-center gap-2">
+                <div className="p-4 sm:p-6 rounded-xl bg-good-tint border border-good/25">
+                  <h2 className="text-lg font-semibold mb-3 text-good flex items-center gap-2">
                     <CheckCircle2 size={18} /> Strengths
                   </h2>
                   <ul className="space-y-2">
                     {rep.strengths.map((s, i) => (
-                      <li key={i} className="text-sm text-white/75 flex gap-2">
-                        <span className="text-emerald-400">•</span>
+                      <li key={i} className="text-sm text-ink flex gap-2">
+                        <span className="text-good">•</span>
                         <span>{s}</span>
                       </li>
                     ))}
@@ -1075,14 +1076,14 @@ function InterviewRound({ round }: { round: Round }) {
 
               {/* Weaknesses */}
               {rep.weaknesses.length > 0 && (
-                <div className="p-4 sm:p-6 rounded-2xl bg-red-500/5 border border-red-500/20">
-                  <h2 className="text-lg font-semibold mb-3 text-red-300 flex items-center gap-2">
+                <div className="p-4 sm:p-6 rounded-xl bg-bad-tint border border-bad/25">
+                  <h2 className="text-lg font-semibold mb-3 text-bad flex items-center gap-2">
                     <ChevronDown size={18} /> Weaknesses
                   </h2>
                   <ul className="space-y-2">
                     {rep.weaknesses.map((w, i) => (
-                      <li key={i} className="text-sm text-white/75 flex gap-2">
-                        <span className="text-red-400">•</span>
+                      <li key={i} className="text-sm text-ink flex gap-2">
+                        <span className="text-bad">•</span>
                         <span>{w}</span>
                       </li>
                     ))}
@@ -1093,15 +1094,15 @@ function InterviewRound({ round }: { round: Round }) {
 
             {/* Recommended topics */}
             {rep.recommended_topics.length > 0 && (
-              <div className="p-4 sm:p-6 rounded-2xl bg-blue-500/5 border border-blue-500/20">
-                <h2 className="text-lg font-semibold mb-3 text-blue-300 flex items-center gap-2">
+              <div className="p-4 sm:p-6 rounded-xl bg-info-tint border border-info/25">
+                <h2 className="text-lg font-semibold mb-3 text-info flex items-center gap-2">
                   <BookOpen size={18} /> Recommended preparation topics
                 </h2>
                 <div className="flex flex-wrap gap-2">
                   {rep.recommended_topics.map((t, i) => (
                     <span
                       key={i}
-                      className="px-3 py-1.5 text-xs rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/20"
+                      className="px-3 py-1.5 text-xs rounded-full bg-info-tint text-info border border-info/25"
                     >
                       {t}
                     </span>
@@ -1113,7 +1114,7 @@ function InterviewRound({ round }: { round: Round }) {
             <div className="flex flex-wrap justify-end">
               <Button
                 onClick={() => void backToHome()}
-                className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+                className="bg-brand hover:bg-brand-hover text-on-brand"
               >
                 <RotateCcw size={16} /> Start New Interview
               </Button>
@@ -1130,7 +1131,7 @@ function InterviewRound({ round }: { round: Round }) {
 
   if (view === "loading") {
     return (
-      <div className="flex items-center gap-3 text-white/60 py-16">
+      <div className="flex items-center gap-3 text-soft py-16">
         <Loader2 size={20} className="animate-spin" />
         Loading your mock interviews...
       </div>
@@ -1155,15 +1156,15 @@ function InterviewRound({ round }: { round: Round }) {
 function AnswerReview({ items }: { items: AnsweredQuestionOut[] }) {
   if (!items.length) return null;
   return (
-    <details className="rounded-2xl border border-white/10 bg-white/5 p-4">
+    <details className="rounded-xl border border-line bg-surface p-4">
       <summary className="cursor-pointer font-medium">Review submitted answers ({items.length})</summary>
       {items.map(({ question, answer, evaluation }) => (
-        <details key={question.id} className="border-t border-white/10 mt-4 pt-4">
-          <summary className="cursor-pointer text-violet-200">
+        <details key={question.id} className="border-t border-line mt-4 pt-4">
+          <summary className="cursor-pointer text-brand-ink">
             {question.question_index + 1}. {categoryLabel(question.category)} &middot; {evaluation.score}/10
           </summary>
           <p className="mt-4">{question.question_text}</p>
-          <p className="my-4 whitespace-pre-wrap text-white/75">{answer}</p>
+          <p className="my-4 whitespace-pre-wrap text-ink">{answer}</p>
           <EvaluationPanel evaluation={evaluation} />
         </details>
       ))}
@@ -1188,21 +1189,21 @@ function EvaluationPanel({ evaluation }: { evaluation: EvaluationOut }) {
 
   const chipColor = (tone: "ok" | "warn" | "info") => {
     if (tone === "ok")
-      return "bg-emerald-500/10 border-emerald-500/20 text-emerald-300";
+      return "bg-good-tint border-good/25 text-good";
     if (tone === "warn")
-      return "bg-red-500/10 border-red-500/20 text-red-300";
-    return "bg-blue-500/10 border-blue-500/20 text-blue-300";
+      return "bg-bad-tint border-bad/25 text-bad";
+    return "bg-info-tint border-info/25 text-info";
   };
 
   return (
     <div className="space-y-4">
       {(evaluation.correctness || evaluation.feedback) && (
-        <div className="p-4 rounded-xl bg-white/5 border border-white/10">
+        <div className="p-4 rounded-lg bg-sunken border border-line">
           {evaluation.feedback && (
-            <p className="text-sm text-white/80">{evaluation.feedback}</p>
+            <p className="text-sm text-ink">{evaluation.feedback}</p>
           )}
           {evaluation.correctness && (
-            <p className="text-xs text-white/50 mt-1.5">
+            <p className="text-xs text-faint mt-1.5">
               {evaluation.correctness}
             </p>
           )}
@@ -1210,12 +1211,12 @@ function EvaluationPanel({ evaluation }: { evaluation: EvaluationOut }) {
       )}
 
       {evaluation.expected_answer && (
-        <details className="rounded-xl bg-violet-500/10 p-4 text-sm">
-          <summary className="cursor-pointer font-medium text-violet-200">Expected answer</summary>
+        <details className="rounded-lg bg-brand-tint p-4 text-sm">
+          <summary className="cursor-pointer font-medium text-brand-ink">Expected answer</summary>
           <p className="mt-2 leading-relaxed">{evaluation.expected_answer}</p>
         </details>
       )}
-      {evaluation.notice && <p className="text-white/60 text-xs">{evaluation.notice}</p>}
+      {evaluation.notice && <p className="text-soft text-xs">{evaluation.notice}</p>}
 
       <div className="grid sm:grid-cols-3 gap-3">
         {sections.map(
@@ -1223,9 +1224,9 @@ function EvaluationPanel({ evaluation }: { evaluation: EvaluationOut }) {
             section.items.length > 0 && (
               <div
                 key={section.label}
-                className={`p-3.5 rounded-xl border ${chipColor(section.tone)}`}
+                className={`p-3.5 rounded-lg border ${chipColor(section.tone)}`}
               >
-                <p className="text-[11px] uppercase tracking-wider font-medium mb-1.5">
+                <p className="text-xs font-medium mb-1.5">
                   {section.label}
                 </p>
                 <ul className="space-y-1">

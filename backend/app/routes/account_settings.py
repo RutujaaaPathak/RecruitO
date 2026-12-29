@@ -3,7 +3,8 @@ from datetime import datetime
 import secrets
 from typing import Literal
 from fastapi import Response
-from sqlalchemy import update
+from sqlalchemy import inspect, update
+from app.execution import jobs
 from app.routes import account_security
 from app.utils import hash_password
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
@@ -13,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app import models as m
 from app.auth import RoleChecker
 from app.deps import get_db
+from app.services import github_projects, job_alerts, job_index, resume_versions
+from app.services.hiring import teams, upkeep
 from app.services.notifications import create_notification
 
 router = APIRouter(prefix="/settings", tags=["account settings"])
@@ -98,9 +101,10 @@ class Stage(Preferences):
 @router.put("/applications/{application_id}/stage")
 def set_stage(application_id: int, payload: Stage, user=Depends(employer), db: Session = Depends(get_db)):
     application = db.get(m.Application, application_id)
-    if not application or application.job.company.user_id != user.id:
+    owner = teams.account(db, user)
+    if not application or application.job.company.user_id != owner.id:
         raise HTTPException(404, "Application not found")
-    if payload.stage is not None and payload.stage not in CompanyPreferences.model_validate(prefs(user)).stages:
+    if payload.stage is not None and payload.stage not in CompanyPreferences.model_validate(prefs(owner)).stages:
         raise HTTPException(422, "Choose a configured hiring stage.")
     application.hiring_stage = payload.stage
     db.commit()
@@ -127,6 +131,11 @@ def mail(tasks, user, preference, subject, body, *, in_app_only=False):
 def job_matches(db, job, tasks):
     if job.status != m.JobStatusEnum.open:
         return
+    if job_index.ready(db):
+        db.flush()
+        job_index.refresh(db, [job.id])
+        job_alerts.announce(db, job, tasks)
+        return
     skills = {str(s).casefold().strip() for s in job.skills or [] if str(s).strip()}
     if not skills:
         return
@@ -143,20 +152,21 @@ def job_matches(db, job, tasks):
 @router.post("/interviews/{interview_id}/warning")
 def warning(interview_id: int, tasks: BackgroundTasks, user=Depends(employer), db: Session = Depends(get_db)):
     from app.services import scheduling
-    scheduling.lock(db,user.id)
+    owner = teams.account(db, user)
+    scheduling.lock(db,owner.id)
     item = db.get(m.Interview, interview_id, with_for_update=True)
-    if not item or item.job.company.user_id != user.id:
+    if not item or item.job.company.user_id != owner.id:
         raise HTTPException(404, "Interview not found")
     if item.status != m.InterviewStatusEnum.scheduled:
         raise HTTPException(409, "This interview is no longer scheduled.")
-    policy = dict(item.interview_preferences or interview_policy(user))
+    policy = dict(item.interview_preferences or interview_policy(owner))
     if policy["warnings"] >= policy["max_warnings"]:
         raise HTTPException(409, "The warning limit has been reached.")
     policy["warnings"] += 1
     item.interview_preferences = policy
     flagged = policy["warnings"] >= policy["max_warnings"]
     if flagged:
-        mail(tasks, user, "email_flagged", "RecruitO interview flagged",
+        mail(tasks, owner, "email_flagged", "RecruitO interview flagged",
              "An interview reached your warning limit. Review it in RecruitO.", in_app_only=True)
     cancelled = flagged and policy["auto_terminate"]
     if cancelled:
@@ -209,6 +219,25 @@ def delete_account(payload: DeleteAccount, response: Response, user=Depends(memb
                 m.Assessment.company_id == company.id,
                 m.Assessment.status == m.CompanyAssessmentStatusEnum.published)
                 .values(status=m.CompanyAssessmentStatusEnum.closed))
+
+        if teams.ready(db):
+            if company:
+                upkeep.close_company(db, company.id, user.id)
+            row = teams.membership(db, user)
+            if row:
+                teams.end(db, row)
+    elif teams.ready(db):
+        upkeep.close_candidate(db, user)
+
+    # Repository evidence and project work are private to the candidate, so nothing needs them now.
+    if user.role == m.RoleEnum.user and inspect(db.connection()).has_table("practical_skill_evidence"):
+        github_projects.purge(db, user.id)
+    if user.role == m.RoleEnum.user and resume_versions.ready(db):
+        resume_versions.purge(db, user.id)
+    if user.role == m.RoleEnum.user and job_index.ready(db):
+        job_alerts.purge(db, user.id)
+    if user.role == m.RoleEnum.user and jobs.ready(db):
+        jobs.purge(db, user.id)
 
     user.deleted_at = now
     user.is_active = False

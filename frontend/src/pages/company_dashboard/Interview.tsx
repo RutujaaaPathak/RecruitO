@@ -2,6 +2,10 @@ import { useState, useEffect } from "react";
 import { api } from "../../lib/api";
 import CompanyLayout from "./CompanyLayout";
 import InterviewDetails from "./InterviewDetails";
+import { useAccess } from "./hiring/shared";
+import Workspace from "./hiring/Interviews";
+import { EmptyState, Notice, PageHeader, Panel, Tag } from "../../components/system";
+import { button, heading, stateTone } from "../../components/system/styles";
 
 import { Availability, Planner, ScheduleActions } from "../../components/InterviewSchedule";
 interface ApiInterview {
@@ -25,7 +29,14 @@ interface ApiInterview {
   applicant_phone: string | null;
 }
 
-export default function Interviews() {
+/** With hiring teams this list is one tab of the interviews workspace. Without them it stays the whole page. */
+export default function InterviewPage() {
+  const { access, loading } = useAccess();
+  if (access) return <Workspace />;
+  return <CompanyLayout>{loading ? <p className="text-soft">Loading interviews...</p> : <div className="mx-auto max-w-7xl"><InterviewList page /></div>}</CompanyLayout>;
+}
+
+export function InterviewList({ page }: { page?: boolean }) {
   const [interviews, setInterviews] = useState<ApiInterview[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -59,128 +70,50 @@ export default function Interviews() {
   const formatDate = (d: string | null) => {
     if (!d) return "Not scheduled";
     const date = new Date(d);
-    return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  };
-
-  const statusColor = (s: string) => {
-    switch (s) {
-      case "completed":
-        return "bg-green-500/10 text-green-500";
-      case "cancelled":
-        return "bg-red-500/10 text-red-500";
-      case "scheduled":
-      default:
-        return "bg-yellow-500/10 text-yellow-500";
-    }
+    return date.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
   };
 
   return (
-    <CompanyLayout>
-      <div className="p-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-8">
-          Interview Management
-        </h1>
+    <div className="space-y-6">
+      {page ? <PageHeader title="Interview Management" /> : <h2 className="text-[17px] font-semibold tracking-[-0.015em]">Interview Management</h2>}
+      <Availability company/>
+      {loading && <p role="status" className="text-sm text-soft">Loading interviews...</p>}
 
-        <div className="text-gray-900 dark:text-gray-100"><Availability company/></div>
-        {loading && (
-          <p className="text-gray-500 dark:text-gray-400">Loading interviews...</p>
-        )}
+      {!loading && error && (
+        <Notice tone="bad">{error} <button type="button" onClick={loadInterviews} className="rc-focus rounded font-medium underline underline-offset-4">Retry</button></Notice>
+      )}
 
-        {!loading && error && (
-          <div className="mb-4">
-            <p className="text-sm text-red-600 dark:text-red-400 mb-2">{error}</p>
-            <button
-              onClick={loadInterviews}
-              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm transition"
-            >
-              Retry
-            </button>
-          </div>
-        )}
+      {!loading && !error && interviews.length === 0 && (
+        <EmptyState title="No interviews scheduled yet.">Schedule one from the Applicants page.</EmptyState>
+      )}
 
-        {!loading && !error && interviews.length === 0 && (
-          <p className="text-gray-500 dark:text-gray-400">
-            No interviews scheduled yet. Schedule one from the Applicants page.
-          </p>
-        )}
-
-        {!loading && !error && interviews.length > 0 && (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
-            {interviews.map((interview) => (
-            <div
-              key={interview.id}
-              className="
-                bg-white dark:bg-gray-900
-                border border-gray-200 dark:border-gray-800
-                rounded-2xl p-6
-                transition-all duration-300
-                hover:shadow-xl hover:scale-[1.02]
-              "
-            >
-              <div className="flex justify-between items-start">
-                <div>
-                  <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-                    {interview.applicant_name || "Candidate"}
-                  </h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                    {interview.job_title || "Untitled Job"}
-                  </p>
+      {!loading && !error && interviews.length > 0 && (
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-2">
+          {interviews.map((interview) => (
+            <Panel key={interview.id} aria-label={`Interview with ${interview.applicant_name || "Candidate"}`} className="min-w-0 space-y-4 p-5 text-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className={heading}>{interview.applicant_name || "Candidate"}</h3>
+                  <p className="mt-0.5 text-soft">{interview.job_title || "Untitled Job"}</p>
                 </div>
-
-                <span
-                  className={`px-3 py-1 text-xs rounded-full font-medium capitalize ${statusColor(interview.status)}`}
-                >
-                  {interview.status}
-                </span>
+                <Tag tone={stateTone[interview.status] ?? "info"}><span className="capitalize">{interview.status}</span></Tag>
               </div>
-
-              <div className="mt-6 space-y-4 text-sm">
-                <div className="flex items-center gap-3 text-gray-500 dark:text-gray-300">
-                  {formatDate(interview.scheduled_at)}
-                </div>
-
-                {interview.applicant_email && (
-                  <div className="text-gray-500 dark:text-gray-400 text-xs">
-                    {interview.applicant_email}
-                    {interview.applicant_phone && ` • ${interview.applicant_phone}`}
-                  </div>
-                )}
-
-                {interview.notes && (
-                  <p className="text-xs text-gray-400 dark:text-gray-500 line-clamp-2">
-                    {interview.notes}
-                  </p>
-                )}
+              <div className="space-y-1 text-soft">
+                <p className="font-medium text-ink tabular-nums">{formatDate(interview.scheduled_at)}</p>
+                {interview.applicant_email && <p className="[overflow-wrap:anywhere]">{interview.applicant_email}{interview.applicant_phone && ` · ${interview.applicant_phone}`}</p>}
+                {interview.notes && <p className="line-clamp-2 text-faint">{interview.notes}</p>}
               </div>
-
-              <div className="text-gray-900 dark:text-gray-100">
+              <div>
                 <ScheduleActions meeting={interview} refresh={loadInterviews}/>
                 {interview.status==="scheduled" && <Planner application={interview.application_id} meeting={interview} done={loadInterviews}/>}
               </div>
-              <button
-                onClick={() => setSelected(interview)}
-                className="
-                  mt-6 w-full
-                  bg-indigo-600 hover:bg-indigo-700
-                  text-white py-2.5 rounded-xl
-                  font-medium transition
-                "
-              >
-                View Details
-              </button>
-            </div>
-            ))}
-          </div>
-        )}
+              <button type="button" onClick={() => setSelected(interview)} className={button.secondary}>View Details</button>
+            </Panel>
+          ))}
+        </div>
+      )}
 
-        {selected && (
-          <InterviewDetails
-            interview={selected}
-            onClose={() => setSelected(null)}
-            onUpdated={handleUpdated}
-          />
-        )}
-      </div>
-    </CompanyLayout>
+      {selected && <InterviewDetails interview={selected} onClose={() => setSelected(null)} onUpdated={handleUpdated} />}
+    </div>
   );
 }

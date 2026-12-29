@@ -283,16 +283,18 @@ def create_test_problems(
     return problems
 
 
-def seconds_left(test):
+def deadline(test):
     if not test.problems or not test.started_at:
         return None
     first = min(test.problems, key=lambda problem: problem.problem_index)
     duration = (first.hidden_cases or [{}])[0].get("duration_seconds")
-    if duration is None:
-        return None
+    return None if duration is None else test.started_at + timedelta(seconds=duration)
+
+
+def seconds_left(test):
     from math import ceil
-    deadline = test.started_at + timedelta(seconds=duration)
-    return max(0, ceil((deadline - datetime.utcnow()).total_seconds()))
+    end = deadline(test)
+    return None if end is None else max(0, ceil((end - datetime.utcnow()).total_seconds()))
 
 
 # ---------------------------------------------------------------------------

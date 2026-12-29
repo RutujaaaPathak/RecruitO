@@ -1,15 +1,26 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { useState, type ComponentProps } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { cn } from "@/lib/utils";
+import { AuthPage } from "../../components/public";
+import { Notice } from "../../components/system";
+import { button, field, label } from "../../components/system/styles";
 import { useAuthStore } from "../../store/AuthStore";
 import { api } from "../../lib/api";
 
 type Role = "user" | "company";
 
+function Field({ name, hint, set, ...input }: { name: string; hint?: string; set: (value: string) => void } & Omit<ComponentProps<"input">, "name">) {
+  return <label className="block"><span className={label}>{name}</span>
+    <input {...input} onChange={(e) => set(e.target.value)} className={field} />
+    {hint && <span className="mt-1.5 block text-xs text-faint">{hint}</span>}
+  </label>;
+}
+
 export default function Signup() {
+  const [params] = useSearchParams();
   const navigate = useNavigate();
   const login = useAuthStore((state) => state.login);
-  const [role, setRole] = useState<Role>("user");
+  const [role, setRole] = useState<Role>(params.get("role") === "company" ? "company" : "user");
 
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -174,188 +185,60 @@ export default function Signup() {
   };
 
   return (
-    <section className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#0f172a] via-[#111827] to-[#0a0f1f] px-4">
-      <motion.div
-        initial={{ opacity: 0, y: 25 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-        className="w-full max-w-lg backdrop-blur-xl bg-white/5 border border-white/10 rounded-3xl p-10 shadow-2xl"
-      >
-        <h1 className="text-4xl font-bold text-white text-center">
-          Create your account
-        </h1>
-
-        {/* Toggle */}
-        <div className="flex justify-center mt-8">
-          <div className="relative bg-white/10 p-1 rounded-full flex w-72">
-            <motion.div
-              layout
-              transition={{ type: "spring", stiffness: 500, damping: 30 }}
-              className="absolute top-1 bottom-1 w-1/2 rounded-full bg-gradient-to-r from-violet-600 to-blue-600"
-              style={{ left: role === "user" ? "4px" : "50%" }}
-            />
-
-            <button
-              type="button"
-              onClick={() => switchRole("user")}
-              className={`relative z-10 w-1/2 py-2 text-sm ${
-                role === "user" ? "text-white" : "text-white/70"
-              }`}
-            >
-              Candidate
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchRole("company")}
-              className={`relative z-10 w-1/2 py-2 text-sm ${
-                role === "company" ? "text-white" : "text-white/70"
-              }`}
-            >
-              Company
-            </button>
+    <AuthPage tab="Create account" title="Create your account" side={isCandidate ? "candidate" : "company"}
+      text={isCandidate ? "Find jobs that fit your skills." : "Post jobs and review applicants with your team."}
+      caption={isCandidate ? "Every application, from the first look to the offer." : "Your jobs, applicants and what needs attention."}>
+      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+        <fieldset>
+          <legend className={label}>I am a</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {([["user", "Candidate"], ["company", "Company"]] as const).map(([value, name]) => (
+              <label key={value} className={cn(button.secondary, "cursor-pointer has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand-ink", role === value && "border-brand bg-brand-tint text-brand-ink hover:bg-brand-tint")}>
+                <input type="radio" name="role" className="sr-only" checked={role === value} disabled={loading} onChange={() => switchRole(value)} />{name}
+              </label>
+            ))}
           </div>
+        </fieldset>
+
+        {isCandidate ? <>
+          <Field name="Full name" autoComplete="name" value={fullName} set={setFullName} />
+          <Field name="Email" type="email" autoComplete="email" value={email} set={handleEmailChange} />
+        </> : <>
+          <Field name="Company name" autoComplete="organization" value={companyName} set={setCompanyName} />
+          <Field name="Official company email" hint="No Gmail, Yahoo, Outlook or Hotmail address" type="email" autoComplete="email" value={email} set={handleEmailChange} />
+          <Field name="Company website" inputMode="url" autoComplete="url" value={website} set={setWebsite} />
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Field name="Registration number" value={registrationNumber} set={setRegistrationNumber} />
+            <Field name="Industry" value={industry} set={setIndustry} />
+          </div>
+        </>}
+        <Field name="Phone number" type="tel" autoComplete="tel" value={phone} set={setPhone} />
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field name="Password" hint="At least 6 characters" type="password" autoComplete="new-password" value={password} set={setPassword} />
+          <Field name="Confirm password" type="password" autoComplete="new-password" value={confirmPassword} set={setConfirmPassword} />
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-10 space-y-6">
+        {success && <Notice tone="good">{success}</Notice>}
+        {isCandidate && otpSent && (
+          <div className="space-y-3">
+            <Field name="Verification code" hint="6 digits, from the email" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+              value={otp} set={(value) => setOtp(value.replace(/\D/g, ""))} />
+            <button type="button" onClick={sendVerificationCode} disabled={loading} className={button.text}>Resend code</button>
+          </div>
+        )}
+        {error && <Notice tone="bad">{error}</Notice>}
 
-          <AnimatePresence mode="wait">
-            {role === "user" && (
-              <motion.div
-                key="candidate"
-                initial={{ opacity: 0, x: -40 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 40 }}
-                transition={{ duration: 0.35 }}
-                className="space-y-6"
-              >
-                <input
-                  placeholder="Full Name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="inputStyle"
-                />
-
-                <input
-                  type="email"
-                  placeholder="Email"
-                  value={email}
-                  onChange={(e) => handleEmailChange(e.target.value)}
-                  className="inputStyle"
-                />
-              </motion.div>
-            )}
-
-            {role === "company" && (
-              <motion.div
-                key="company"
-                initial={{ opacity: 0, x: 40 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -40 }}
-                transition={{ duration: 0.35 }}
-                className="space-y-6"
-              >
-                <input placeholder="Company Name" value={companyName}
-                  onChange={(e)=>setCompanyName(e.target.value)} className="inputStyle"/>
-
-                <input type="email" placeholder="Official Company Email"
-                  value={email} onChange={(e)=>handleEmailChange(e.target.value)}
-                  className="inputStyle"/>
-
-                <input placeholder="Company Website" value={website}
-                  onChange={(e)=>setWebsite(e.target.value)} className="inputStyle"/>
-
-                <input placeholder="Registration Number"
-                  value={registrationNumber}
-                  onChange={(e)=>setRegistrationNumber(e.target.value)}
-                  className="inputStyle"/>
-
-                <input placeholder="Industry" value={industry}
-                  onChange={(e)=>setIndustry(e.target.value)} className="inputStyle"/>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <input placeholder="Phone Number" value={phone}
-            onChange={(e)=>setPhone(e.target.value)} className="inputStyle"/>
-
-          <input type="password" placeholder="Password"
-            value={password} onChange={(e)=>setPassword(e.target.value)}
-            className="inputStyle"/>
-
-          <input type="password" placeholder="Confirm Password"
-            value={confirmPassword}
-            onChange={(e)=>setConfirmPassword(e.target.value)}
-            className="inputStyle"/>
-
-          {isCandidate && otpSent && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              className="space-y-2"
-            >
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="6-digit verification code"
-                value={otp}
-                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-                className="inputStyle tracking-[0.3em] text-center"
-              />
-              <button
-                type="button"
-                onClick={sendVerificationCode}
-                disabled={loading}
-                className="text-violet-400 text-sm hover:text-violet-300 disabled:opacity-50"
-              >
-                Resend code
-              </button>
-            </motion.div>
-          )}
-
-          {error && (
-            <p className="text-red-400 text-sm text-center">{error}</p>
-          )}
-          {success && (
-            <p className="text-emerald-400 text-sm text-center">{success}</p>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-4 rounded-full bg-gradient-to-r from-violet-600 to-blue-600 text-white font-semibold hover:scale-105 disabled:opacity-60 disabled:hover:scale-100"
-          >
-            {loading
-              ? isCandidate && !otpSent
-                ? "Sending code..."
-                : "Creating account..."
-              : isCandidate && !otpSent
-              ? "Send Verification Code"
-              : "Sign Up"}
-          </button>
-
-        </form>
-
-        <p className="text-center text-white/60 mt-8">
-          Already have an account?{" "}
-          <Link to="/signin" className="text-violet-400">
-            Sign In
-          </Link>
-        </p>
-      </motion.div>
-
-      <style>{`
-      .inputStyle {
-        width: 100%;
-        padding: 12px 20px;
-        border-radius: 14px;
-        background: rgba(255,255,255,0.05);
-        border: 1px solid rgba(255,255,255,0.1);
-        color: white;
-        outline: none;
-      }
-      `}</style>
-    </section>
+        <button type="submit" disabled={loading} className={button.primary + " w-full"}>
+          {loading
+            ? isCandidate && !otpSent
+              ? "Sending code..."
+              : "Creating account..."
+            : isCandidate && !otpSent
+            ? "Send verification code"
+            : "Create account"}
+        </button>
+      </form>
+      <p className="mt-8 text-sm text-soft">Already have an account? <Link to="/signin" className={button.text}>Sign in</Link></p>
+    </AuthPage>
   );
 }

@@ -1,8 +1,8 @@
 # pyrefly: ignore [missing-import]
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session, selectinload
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from app.deps import get_db
 from app.auth import RoleChecker
@@ -11,8 +11,12 @@ from app.services.coding_guides import GUIDES
 from app.services.code_executor import (
     MAX_CODE_LENGTH, SandboxUnavailableError, execute_code, prepare_code_runner,
 )
+from app.execution import jobs, requests
+from app.services import attempts
+from app.services.grading import solved_with, verdict
 from app.services.coding_tests import (
     create_test_problems,
+    deadline,
     finalize_test,
     get_problem_by_index,
     get_submission,
@@ -158,6 +162,8 @@ def _job_label(test: models.CodingTest) -> tuple:
 
 
 def _detail(test: models.CodingTest) -> schemas.CodingTestDetailOut:
+    db = object_session(test)
+    work = requests.open_work(db, test=test.id) if db else []
     problems = sorted(test.problems or [], key=lambda p: p.problem_index)
     submission_by_problem_id = {
         s.problem_id: s for s in (test.submissions or [])
@@ -186,6 +192,8 @@ def _detail(test: models.CodingTest) -> schemas.CodingTestDetailOut:
         completed_at=test.completed_at,
         created_at=test.created_at,
         updated_at=test.updated_at,
+        closed=bool(db and _closed(db, test)),
+        work=work,
     )
 
 
@@ -214,23 +222,40 @@ def _list_out(test: models.CodingTest) -> schemas.CodingTestListOut:
 # Enforcement helpers
 # ---------------------------------------------------------------------------
 
+def _closed(db, test):
+    """The candidate finished, but accepted code is still being graded."""
+    return is_test_answerable(test) and attempts.closing(db, test=test.id) is not None
+
+
+def _end(db, test, at=None):
+    """Close the test for the candidate, and score it now or when the last submission is graded.
+    The caller holds the row lock."""
+    if not jobs.ready(db):
+        finalize_test(test)
+        return
+    at = at or models.utc_now_naive()
+    if attempts.close(db, test=test.id, at=at, auto=False):
+        attempts.score_practice(db, test, at)
+
+
 def _expire(db, test):
-    if is_test_answerable(test) and seconds_left(test) == 0:
+    if is_test_answerable(test) and seconds_left(test) == 0 and not _closed(db, test):
         db.refresh(test, with_for_update=True)
         if is_test_answerable(test):
-            finalize_test(test)
+            _end(db, test)
             db.commit()
 
 
 def _check_runner(result):
     if (result.error or result.compile_stderr == "Sandbox unavailable"
             or any(case.exit_code == -1 and case.status == "runtime_error" for case in result.test_results)):
-        raise HTTPException(503, "Code runner unavailable. Start Docker Desktop and retry. No score was saved.")
+        raise HTTPException(503, "Code runner unavailable. Try again in a few minutes. No score was saved.")
 
 
 def _ensure_answerable(test: models.CodingTest) -> None:
     """Raise when the test may no longer accept code runs/subs."""
-    if not is_test_answerable(test):
+    db = object_session(test)
+    if not is_test_answerable(test) or db and _closed(db, test):
         raise HTTPException(
             status_code=400, detail="This coding test is not in progress"
         )
@@ -248,6 +273,36 @@ def _ensure_code_valid(payload: schemas.CodingRunIn) -> None:
                 f"({MAX_CODE_LENGTH // 1024} KB)"
             ),
         )
+
+
+def _accept(kind, request, db, user, test, payload):
+    """Store the code as a background job and answer at once. The time at which the request arrived decides
+    whether it was in time, not the time at which a runner is free."""
+    _ensure_code_valid(payload)
+    requests.clean(payload.code)
+    db.refresh(test, with_for_update=True)
+    end, arrived = deadline(test), requests.received(request)
+    if end is not None and attempts.naive(arrived) > end:
+        _expire(db, test)
+        raise HTTPException(status_code=400, detail="This coding test is not in progress")
+    _ensure_answerable(test)
+    problem = get_problem_by_index(test, payload.problem_index)
+    if problem is None:
+        raise HTTPException(status_code=404, detail="Problem not found for this coding test")
+    if payload.language not in (problem.supported_languages or ("python", "java", "cpp")):
+        raise HTTPException(status_code=400, detail="Unsupported language")
+    jobs.busy(db)
+    if kind == "practice_run":
+        requests.interactive(request, db, user)
+        scope, usage = f"run:{test.id}", None
+    else:
+        requests.check_cost("submit", user.id)
+        scope, usage = f"practice:{test.id}:{problem.id}", dict(problem.guide_usage or {"legacy": True})
+    row, _ = jobs.accept(db, kind, user.id, scope=scope, language=payload.language, code=payload.code,
+        context={"usage": usage} if usage else None, key=requests.key(request), correlation=requests.number(),
+        accepted=arrived, test=test.id, question=problem.id)
+    db.commit()
+    return requests.reply(db, row, problem_index=problem.problem_index)
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +345,7 @@ def start_coding_test(
         prepare_code_runner()
     except SandboxUnavailableError:
         raise HTTPException(
-            503, "Code runner unavailable. Check Docker Desktop and the runner image. Your timer has not started."
+            503, "Code runner unavailable. Try again in a few minutes. Your timer has not started."
         ) from None
 
     total = problem_count()
@@ -354,10 +409,14 @@ def run_coding_code(
     payload: schemas.CodingRunIn,
     current_user: models.User = Depends(candidate_only),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Compile + run candidate code against the SAMPLE cases only. Nothing is
-    persisted — this is the candidate's "try it" loop."""
+    """Compile + run candidate code against the SAMPLE cases only. No score is
+    stored: this is the candidate's "try it" loop. With `Prefer: respond-async`
+    the answer is 202 and a job."""
     test = _owned_test(db, current_user, test_id)
+    if requests.wanted(request, db):
+        return _accept("practice_run", request, db, current_user, test, payload)
     _expire(db, test)
     _ensure_answerable(test)
     _ensure_code_valid(payload)
@@ -406,11 +465,14 @@ def submit_coding_code(
     payload: schemas.CodingSubmitIn,
     current_user: models.User = Depends(candidate_only),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Grade the candidate's code against the problem's HIDDEN cases and
     persist the attempt. Hidden-case inputs/outputs are never returned; only
     the overall verdict, pass counts, score, and per-case statuses are."""
     test = _owned_test(db, current_user, test_id)
+    if requests.wanted(request, db):
+        return _accept("practice_submit", request, db, current_user, test, payload)
     _expire(db, test)
     _ensure_answerable(test)
     _ensure_code_valid(payload)
@@ -422,13 +484,8 @@ def submit_coding_code(
         )
 
     cases = list(problem.hidden_cases or [])
-    if not cases:
-        result = None
-        passed_cases = 0
-        total_cases = 0
-        compile_error = True
-        compile_detail = "This problem has no hidden test cases configured."
-    else:
+    result = None
+    if cases:
         result = execute_code(
             payload.language,
             payload.code,
@@ -436,58 +493,19 @@ def submit_coding_code(
             time_limit=problem.time_limit_seconds or time_limit_seconds(),
         )
         _check_runner(result)
-        passed_cases = sum(1 for r in result.test_results if r.passed)
-        total_cases = len(result.test_results)
-        compile_error = result.compile_error
-        compile_detail = result.compile_stderr
-
-    if result is None or compile_error:
-        status_val = "error"
-        score = 0
-        error_message = (
-            compile_detail[:2000] or "Compilation failed"
-        )
-    else:
-        score = (
-            int(round((passed_cases / total_cases) * 100))
-            if total_cases
-            else 0
-        )
-        status_val = "passed" if passed_cases == total_cases else "failed"
-        error_message = None
-
-    per_case = (
-        [
-            {
-                "case_index": r.case_index,
-                "passed": r.passed,
-                "status": r.status,
-                "time_ms": r.time_ms,
-            }
-            for r in result.test_results
-        ]
-        if result
-        else []
-    )
+    grade = verdict(result)
 
     # Serialize a submission with finish/expiry. Only code received before
     # the deadline is eligible. Never write into a finalized attempt.
     db.refresh(test, with_for_update=True)
     _ensure_answerable(test)
-    if status_val == "passed":
+    if jobs.ready(db):
+        jobs.replace(db, f"practice:{test.id}:{problem.id}")
+    if grade["status"] == "passed":
         db.refresh(problem, with_for_update=True)
         usage = dict(problem.guide_usage or {"legacy": True})
         if "first_solve" not in usage:
-            views = set(usage.get("views", []))
-            if usage.get("legacy"):
-                method = "unknown"
-            elif views.intersection({"python", "java", "cpp"}):
-                method = "answer"
-            elif views:
-                method = "hints"
-            else:
-                method = "independent"
-            problem.guide_usage = {**usage, "first_solve": method}
+            problem.guide_usage = {**usage, "first_solve": solved_with(usage)}
     # Upsert: one submission per (test, problem).
     existing = get_submission(test, problem.id)
     if existing is None:
@@ -497,28 +515,13 @@ def submit_coding_code(
             user_id=current_user.id,
             language=payload.language,
             code=payload.code,
-            status=status_val,
-            passed_cases=passed_cases,
-            total_cases=total_cases,
-            score=score,
-            execution_time_ms=result.total_time_ms if result else None,
-            error_message=error_message,
-            results=per_case,
+            **grade,
         )
         db.add(submission)
         db.flush()
     else:
-        existing.language = payload.language
-        existing.code = payload.code
-        existing.status = status_val
-        existing.passed_cases = passed_cases
-        existing.total_cases = total_cases
-        existing.score = score
-        existing.execution_time_ms = (
-            result.total_time_ms if result else None
-        )
-        existing.error_message = error_message
-        existing.results = per_case
+        for field, value in dict(grade, language=payload.language, code=payload.code).items():
+            setattr(existing, field, value)
         submission = existing
 
     db.flush()
@@ -546,7 +549,8 @@ def finish_coding_test(
 
     db.refresh(test, with_for_update=True)
     if test.status == models.CodingTestStatusEnum.in_progress:
-        finalize_test(test)
+        if not _closed(db, test):
+            _end(db, test)
         db.commit()
         db.refresh(test)
 

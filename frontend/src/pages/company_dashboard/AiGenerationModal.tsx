@@ -5,7 +5,6 @@ import {
   Clock3,
   RefreshCw,
   Sparkles,
-  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -19,6 +18,8 @@ import {
   generateQuestions,
   listGenerationJobs,
 } from "../../lib/questions";
+import { Modal } from "../../components/system/Modal";
+import { badge, button, chip, field, label  } from "../../components/system/styles";
 
 type DifficultyPreset = "mixed" | "easy" | "medium" | "hard";
 
@@ -55,28 +56,21 @@ function questionTypeLabel(sectionType: AssessmentSection["section_type"]): stri
   return SECTION_TYPE_LABELS[sectionType];
 }
 
-const inputClass = `
-  w-full p-3 rounded-xl border
-  bg-white text-gray-900
-  dark:bg-gray-800 dark:text-white
-  border-gray-300 dark:border-gray-700
-  outline-none focus:ring-2 focus:ring-indigo-500
-`;
+const inputClass = field;
 
-const labelClass =
-  "block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1";
+const labelClass = label;
 
 function jobStatusBadgeClass(status: AssessmentGenerationJobStatus): string {
   if (status === "succeeded") {
-    return "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400";
+    return "bg-good-tint text-good";
   }
   if (status === "partial") {
-    return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400";
+    return "bg-warn-tint text-warn";
   }
   if (status === "failed" || status === "cancelled") {
-    return "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400";
+    return "bg-bad-tint text-bad";
   }
-  return "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-400";
+  return "bg-brand-tint text-brand-ink";
 }
 
 function jobStatusMessage(status: AssessmentGenerationJobStatus): string {
@@ -260,31 +254,8 @@ export default function AiGenerationModal({
     jobs.find((job) => job.id === highlightedJobId) ?? jobs[0] ?? null;
 
   return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 px-4">
-      <div
-        className="
-          bg-white dark:bg-gray-900
-          w-full max-w-2xl max-h-[90vh] overflow-y-auto
-          rounded-2xl p-6
-          border border-gray-200 dark:border-gray-800
-          shadow-xl space-y-4
-        "
-      >
-        <div className="flex justify-between items-center">
-          <div>
-            <h3 className="text-gray-900 dark:text-white text-lg font-semibold">
-              Generate {questionTypeLabel(section.section_type)} with AI
-            </h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-              {section.title} • {questionTypeLabel(section.section_type)}
-            </p>
-          </div>
-          <button onClick={onClose} aria-label="Close dialog">
-            <X className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" />
-          </button>
-        </div>
-
-        <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/10 p-3 text-xs text-indigo-700 dark:text-indigo-300">
+    <Modal title={`Generate ${questionTypeLabel(section.section_type)} with AI`} text={`${section.title} · ${questionTypeLabel(section.section_type)}`} size="lg" onClose={onClose}>
+        <div className="rounded-lg border border-transparent bg-brand-tint p-3 text-xs text-brand-ink">
           Generated questions are saved as drafts. Review and approve them before
           assigning candidates.
           {coding && " Generate up to three problems per batch. Docker checks each selected language against two examples and every hidden case. This can take several minutes."}
@@ -303,7 +274,7 @@ export default function AiGenerationModal({
               placeholder={coding ? "e.g. arrays, binary search, stacks" : "e.g. percentages, ratios, logical reasoning"}
               className={inputClass}
             />
-            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            <p className="mt-1 text-xs text-soft">
               Optional. Separate multiple topics with commas.
             </p>
           </div>
@@ -362,7 +333,7 @@ export default function AiGenerationModal({
           </div>
         </div>
 
-        {coding && <fieldset className="space-y-3 rounded-xl border p-4">
+        {coding && <fieldset className="space-y-3 rounded-lg border border-line p-4">
           <legend className={labelClass}>Coding validation</legend>
           <div className="flex flex-wrap gap-4">
             {["python","java","cpp"].map((lang,i) => <label key={lang} className="flex gap-2 items-center text-sm">
@@ -384,40 +355,40 @@ export default function AiGenerationModal({
         <button
           onClick={handleSubmit}
           disabled={submitting || (coding && hasActiveJobs)}
-          className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-medium transition disabled:opacity-60"
+          className={button.primary + " w-full"}
         >
           <Sparkles size={16} />
           {coding && hasActiveJobs ? "Generating and testing solutions..." : submitting ? "Generating..." : "Generate Questions"}
         </button>
 
         {error && (
-          <p className="text-sm text-red-600 dark:text-red-400 text-center">
+          <p className="text-sm text-bad text-center">
             {error}
           </p>
         )}
 
         {highlightedJob && (
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-3">
+          <div className="rounded-lg border border-line p-4 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2">
                 <span
-                  className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${jobStatusBadgeClass(
+                  className={`${badge} ${jobStatusBadgeClass(
                     highlightedJob.status
                   )}`}
                 >
                   {jobStatusIcon(highlightedJob.status)}
                   {JOB_STATUS_LABELS[highlightedJob.status]}
                 </span>
-                <span className="text-xs text-gray-500 dark:text-gray-400">
+                <span className="text-xs text-soft">
                   Job #{highlightedJob.id}
                 </span>
               </div>
-              <span className="text-xs text-gray-500 dark:text-gray-400">
+              <span className="text-xs text-soft">
                 {formatDateTime(highlightedJob.created_at)}
               </span>
             </div>
 
-            <p className="text-sm text-gray-600 dark:text-gray-400">
+            <p className="text-sm text-soft">
               {jobStatusMessage(highlightedJob.status)}
             </p>
 
@@ -434,7 +405,7 @@ export default function AiGenerationModal({
                   return (
                     <span
                       key={key}
-                      className="rounded-lg bg-gray-100 dark:bg-gray-800 px-2.5 py-1 text-gray-700 dark:text-gray-300"
+                      className={chip}
                     >
                       {label}: {value}
                     </span>
@@ -444,30 +415,30 @@ export default function AiGenerationModal({
             )}
 
             {(highlightedJob.provider || highlightedJob.model) && (
-              <p className="text-xs text-gray-500 dark:text-gray-400">
+              <p className="text-xs text-soft">
                 Provider: {highlightedJob.provider ?? "Unknown"}
                 {highlightedJob.model && ` • Model: ${highlightedJob.model}`}
               </p>
             )}
 
             {highlightedJob.error && (
-              <div className="rounded-lg bg-red-500/10 border border-red-500/20 p-3 text-xs text-red-600 dark:text-red-400">
+              <div className="rounded-lg bg-bad-tint border border-transparent p-3 text-xs text-bad">
                 {highlightedJob.error}
               </div>
             )}
           </div>
         )}
 
-        <div className="border-t border-gray-200 dark:border-gray-800 pt-4">
+        <div className="border-t border-line pt-4">
           <div className="flex items-center justify-between mb-2">
-            <p className="text-sm font-semibold text-gray-900 dark:text-white">
+            <p className="text-sm font-semibold text-ink">
               Recent Generation Jobs
             </p>
             <button
               onClick={() => void loadJobs()}
               disabled={jobsLoading}
               aria-label="Refresh generation jobs"
-              className="flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-60"
+              className={button.text}
             >
               <RefreshCw size={12} />
               Refresh
@@ -475,19 +446,19 @@ export default function AiGenerationModal({
           </div>
 
           {jobsLoading && (
-            <p className="text-xs text-gray-500 dark:text-gray-400">
+            <p className="text-xs text-soft">
               Loading generation jobs...
             </p>
           )}
 
           {!jobsLoading && jobsError && (
-            <p className="text-xs text-red-600 dark:text-red-400">
+            <p className="text-xs text-bad">
               {jobsError}
             </p>
           )}
 
           {!jobsLoading && !jobsError && jobs.length === 0 && (
-            <p className="text-xs text-gray-500 dark:text-gray-400">
+            <p className="text-xs text-soft">
               No generation jobs yet.
             </p>
           )}
@@ -500,24 +471,24 @@ export default function AiGenerationModal({
                   onClick={() => setHighlightedJobId(job.id)}
                   className={`w-full flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition ${
                     highlightedJob?.id === job.id
-                      ? "border-indigo-500 bg-indigo-500/5"
-                      : "border-gray-200 dark:border-gray-800 hover:border-indigo-400"
+                      ? "border-brand bg-brand-tint"
+                      : "border-line hover:border-line-strong"
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${jobStatusBadgeClass(
+                      className={`${badge} ${jobStatusBadgeClass(
                         job.status
                       )}`}
                     >
                       {JOB_STATUS_LABELS[job.status]}
                     </span>
-                    <span className="text-xs text-gray-600 dark:text-gray-400 truncate">
+                    <span className="text-xs text-soft truncate">
                       Job #{job.id}
                       {job.error ? ` • ${job.error}` : ""}
                     </span>
                   </div>
-                  <span className="shrink-0 text-[11px] text-gray-500 dark:text-gray-400">
+                  <span className="shrink-0 text-xs text-soft">
                     {formatDateTime(job.created_at)}
                   </span>
                 </button>
@@ -528,11 +499,10 @@ export default function AiGenerationModal({
 
         <button
           onClick={onClose}
-          className="w-full py-2.5 rounded-xl text-sm font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 transition"
+          className={button.secondary + " w-full"}
         >
           Close
         </button>
-      </div>
-    </div>
+    </Modal>
   );
 }

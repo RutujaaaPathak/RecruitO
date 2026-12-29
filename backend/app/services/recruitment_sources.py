@@ -140,7 +140,9 @@ def records(db, key, cache):
                 for section, questions in paper:
                     kind = str(getattr(section.section_type,"value",section.section_type))
                     result = _section_result(section, questions, answers.get(a.id,{})) if a.id in answers else None
-                    score = pct(result.percentage) if result and result.maximum_score else None
+                    # A section with an answer that still waits for its grade has no score yet.
+                    waits = any((answers.get(a.id,{}).get(q.id) is not None and answers[a.id][q.id].status == "pending") for q in questions)
+                    score = pct(result.percentage) if result and result.maximum_score and not waits else None
                     dataset = "interviews" if kind in ("hr","technical_interview") else "assessments"
                     yield dataset, key("assignment",f"{a.id}/{section.id}"), dict(outcome,kind=kind,score=score)
 

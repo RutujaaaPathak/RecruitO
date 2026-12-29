@@ -41,3 +41,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Pictures and notes left by local checks
+frontend/x-dashboard_*.png
+frontend/x.txt

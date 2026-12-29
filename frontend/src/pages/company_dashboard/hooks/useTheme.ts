@@ -1,13 +1,13 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { savedTheme, type Theme } from "../../../lib/browserTheme";
 
-export type Theme = "light" | "dark";
+export type { Theme };
 
 export default function useTheme() {
-  const [theme, setTheme] = useState<Theme>(() => {
-    return (localStorage.getItem("theme") as Theme) || "light";
-  });
+  const [theme, setTheme] = useState<Theme>(savedTheme);
 
-  useEffect(() => {
+  // Before the first paint, so that a page does not flash in the other theme.
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (theme === "dark") {
       root.classList.add("dark");

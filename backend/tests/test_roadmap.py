@@ -212,7 +212,7 @@ def test_workflow(tmp_path,monkeypatch):
     with engine.begin() as c:
         assert c.scalar(text("select count(*) from pg_tables where schemaname='public'"))==0
         c.execute(text("create extension vector"))
-        m.Base.metadata.create_all(c,tables=[t for t in m.Base.metadata.sorted_tables if t not in m.career_tables + m.learning_tables + (m.knowledge_attempts,) + tuple(m.adaptive_tables.values()) + tuple(m.resource_tables.values())])
+        m.Base.metadata.create_all(c,tables=[t for t in m.Base.metadata.sorted_tables if t not in m.career_tables + m.learning_tables + (m.knowledge_attempts,) + tuple(m.adaptive_tables.values()) + tuple(m.resource_tables.values()) + tuple(m.project_tables.values())+tuple(m.resume_tables.values())+tuple(m.discovery_tables.values())+tuple(t for x in (m.team_tables,m.talent_tables,m.workflow_tables,m.offer_tables) for t in x.values())])
     cfg=Config("alembic.ini")
     command.stamp(cfg,"0030_code_review")
     command.upgrade(cfg,"0035_resource_details")
@@ -482,8 +482,9 @@ def test_workflow(tmp_path,monkeypatch):
             panel.get_by_text("Close",exact=True).click()
             print("ROADMAP browser quiz, report, revision and retry passed")
             page.set_default_timeout(12000)
-            task=page.locator("article select").first
-            task.select_option("completed")
+            task=page.locator("article").first.get_by_role("button",name="Done: ",exact=False)
+            task.click()
+            page.locator('article [aria-pressed="true"]').wait_for()
             page.get_by_text("1 h completed",exact=True).wait_for()
             page.reload()
             page.get_by_text("1 h completed",exact=True).wait_for()

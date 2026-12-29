@@ -23,7 +23,7 @@ export function Measures({data}:{data:Insights}) {
     ["Estimated knowledge",percent(m.knowledge),`${m.judged} of ${m.concepts} concepts have enough evidence`],
     ["Verified code",m.code_attempts?`${m.code_passed} of ${m.code_attempts}`:"No data","Compiled programs that passed every sandbox test"]];
   return <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{cells.map(([name,value,note])=><div key={name} className={inset}>
-    <dt className="text-sm font-medium">{name}</dt><dd className="text-2xl font-bold">{value}</dd><dd className="text-xs text-slate-600 dark:text-slate-300">{note}</dd></div>)}</dl>;
+    <dt className="text-sm font-medium">{name}</dt><dd className="text-2xl font-bold">{value}</dd><dd className="text-xs text-soft">{note}</dd></div>)}</dl>;
 }
 
 export function LearningOverview({path,ai,go,resources}:{path:string;ai:boolean;go:Navigate;resources:(r:ResourceRequest)=>void}) {
@@ -40,7 +40,7 @@ export function LearningOverview({path,ai,go,resources}:{path:string;ai:boolean;
   const named=(keys:string[])=>keys.flatMap(k=>data?.concepts.filter(c=>c.concept===k)??[]);
   return <>
     <section className={panel+" space-y-4"}>
-      <h2 className="text-xl font-semibold">Overview</h2>
+      <h2 className="text-lg font-semibold">Overview</h2>
       <LoadState error={error} loading={!data && busy && "Loading your progress..."} retry={reload}/>
       {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
       {data && <>
@@ -53,7 +53,7 @@ export function LearningOverview({path,ai,go,resources}:{path:string;ai:boolean;
       </>}
     </section>
     {data && <section className={panel+" space-y-3"}>
-      <h2 className="text-xl font-semibold">Strengths and weaknesses</h2>
+      <h2 className="text-lg font-semibold">Strengths and weaknesses</h2>
       {!data.weakest.length && !data.strongest.length && <p className={muted}>A concept needs at least 3 graded answers before it is called weak or strong.</p>}
       {named(data.weakest).map(c=><div key={c.concept} className={inset+" space-y-2 text-sm"}><p className="font-semibold">{c.name} · {c.skill} <Badge tone="Weak">Weak</Badge></p><p>{c.advice}</p>
         <div className="flex flex-wrap gap-2"><Button size="sm" className={primary} onClick={()=>go("practice",{topic:c.skill,concept:c.concept})}>Practise</Button>

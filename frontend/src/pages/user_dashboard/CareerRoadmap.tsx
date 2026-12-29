@@ -1,51 +1,27 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
-import { BookOpen, CalendarDays, CheckCircle2, Plus, Route } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Knowledge, type Focus } from "./Knowledge";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Archive, Pencil, Plus } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Notice, PageHeader, Panel, Placeholder, Progress, Tag } from "../../components/system";
+import { button, control } from "../../components/system/styles";
+import { cn } from "@/lib/utils";
+import { api } from "../../lib/api";
+import { parseApiDate } from "../../lib/datetime";
 import { LearningResources, type Selection } from "./LearningResources";
 import { AdaptivePractice } from "./AdaptivePractice";
 import { LearningOverview } from "./LearningOverview";
 import { RevisionCenter } from "./RevisionCenter";
 import { RoadmapChanges } from "./RoadmapChanges";
 import { TodayPlan } from "./TodayPlan";
-import { field, muted, panel, primary, share, type PracticeRequest, type Tab } from "./learningShared";
-import { api } from "../../lib/api";
+import { muted, share, type PracticeRequest, type Tab } from "./learningShared";
+import { GoalForm } from "./roadmap/GoalForm";
+import { Schedule } from "./roadmap/Schedule";
+import { Skills } from "./roadmap/Skills";
+import { count, daysBetween, inHours, long, type Analysis, type Catalog, type Goal, type Plan, type Profile, type Settings, type Version } from "./roadmap/types";
 
 const LearningAnalytics=lazy(()=>import("./LearningAnalytics"));
 const tabs:[Tab,string][]=[["overview","Overview"],["roadmap","My Roadmap"],["today","Today's Plan"],["practice","Adaptive Practice"],["revision","Revision Center"],["analytics","Learning Analytics"]];
 const savedTab=()=>tabs.find(([t])=>t===new URLSearchParams(window.location.search).get("view"))?.[0]??"roadmap";
 
-type Settings = {
-  role:string; level:string; current:string[]; excluded:string[]; technologies:string[];
-  companies:string[]; target:string; hours:number; days:number; format:string;
-  language:string; cost:string; objective:string; ai:boolean; advanced:boolean;
-};
-type Goal = Settings & {id:number; revision:number; archived:boolean};
-type Catalog = {roles:string[]; skills:string[]};
-type Profile = {
-  resume:boolean;
-  skills:Record<string,{claims:string[]; sources:string[]; status:string; suggestion:string}>;
-  practice:Record<string,{count:number; average:number}>;
-};
-type Task = {id:number; step:number; day:string; status:string; minutes:number; activity:string; carried:boolean};
-type Topic = {
-  name:string; category:string; minutes:number; description:string; target:string; objective:string;
-  difficulty:string; gap:string; prerequisites:string[]; demand:number; importance:number;
-  reason:string; priority:number;
-};
-type Analysis = {goal:Settings; topics:Topic[]; optional:string[]; profile:Profile; postings:number};
-type Version = {id:number; version:number; created:string; revision:number};
-type Plan = Omit<Analysis,"topics"> & {
-  id:number; revision:number; version:number; topics:(Topic & {tasks:Task[]})[];
-  timing:{start:string; finish:string; capacity:number; total:number; shortfall:number; remaining:number};
-  coach:{ai:boolean; focus:string; advice:string; relevance:string; exercise:string; objective:string; project:string};
-  progress:{completed:number; percent:number};
-};
-
-const list=(s:string)=>Array.from(new Set(s.split(",").map(v=>v.trim()).filter(Boolean)));
-const fmt=(d:string)=>new Date(d+"T00:00:00").toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
-// The server accepts targets from the UTC day and plans on the local day, so offer the later one.
-const today=()=>{const d=new Date();return [d.toISOString().slice(0,10),d.toLocaleDateString("sv")].sort()[1]};
 /** Keep the open goal and section in the address, so a refresh returns to them. */
 function remember(key:string,value:string) {
   const url=new URL(window.location.href);
@@ -53,165 +29,10 @@ function remember(key:string,value:string) {
   window.history.replaceState(window.history.state,"",url);
 }
 
-function GoalForm({initial,catalog,detected,save,cancel}:{
-  initial?:Goal; catalog:Catalog; detected:Profile;
-  save:(s:Settings)=>void; cancel:()=>void;
-}) {
-  const [role,setRole]=useState(initial ? (catalog.roles.includes(initial.role)?initial.role:"Custom") : "");
-  const [excluded,setExcluded]=useState(initial?.excluded ?? []);
-  const [ai,setAI]=useState(initial?.ai ?? false);
-  const options=(name:string,label:string,items:string[],value?:string)=>
-    <label>{label}<select className={field} name={name} defaultValue={value}>{items.map(x=><option key={x}>{x}</option>)}</select></label>;
-  function submit(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form=new FormData(event.currentTarget);
-    const get=(k:string)=>String(form.get(k)??"").trim();
-    save({role:role==="Custom"?get("custom"):role,level:get("level"),current:list(get("current")),
-      technologies:list(get("technologies")),companies:list(get("companies")),target:get("target"),hours:+get("hours"),
-      days:+get("days"),format:get("format"),language:get("language"),cost:get("cost"),
-      objective:get("objective"),advanced:form.has("advanced"),ai,excluded});
-  }
-  const claims=Object.entries(detected.skills).filter(([,v])=>v.claims.length);
-  return <form onSubmit={submit} className={panel+" space-y-5"}>
-    <h2 className="text-xl font-semibold">{initial?"Edit career goal":"Set a career goal"}</h2>
-    <div className="grid gap-4 sm:grid-cols-2 text-sm font-medium">
-      <label>Target role<select className={field} value={role} required onChange={e=>setRole(e.target.value)}>
-        <option value="">Choose a career</option>{catalog.roles.map(r=><option key={r}>{r}</option>)}
-      </select></label>
-      {role==="Custom" && <label>Custom career<input className={field} name="custom" maxLength={100} required defaultValue={initial?.role}/></label>}
-      {options("level","Experience",["Beginner","Intermediate","Experienced"],initial?.level)}
-      <div className="sm:col-span-2 space-y-2">
-        <h3>Review detected skills</h3>
-        <p className={muted}>{detected.resume?"Resume text available.":"No parsed resume yet."} Uncheck claims to exclude them from this goal. Practice evidence remains separate.</p>
-        <div className="flex flex-wrap gap-2">{claims.map(([n,v])=>
-          <label key={n} className="rounded-lg bg-indigo-50 p-2 dark:bg-indigo-950">
-            <input type="checkbox" checked={!excluded.includes(n)} onChange={()=>setExcluded(old=>old.includes(n)?old.filter(x=>x!==n):[...old,n])}/> {n} · {v.claims.join(", ")}
-          </label>)}</div>
-      </div>
-      <label>Current skills · comma separated<input className={field} name="current" defaultValue={initial?.current.join(", ")}/></label>
-      <label>Preferred technologies · comma separated<input className={field} name="technologies" list="catalog" required={role==="Custom"} defaultValue={initial?.technologies.join(", ")}/>
-        <datalist id="catalog">{catalog.skills.map(n=><option key={n}>{n}</option>)}</datalist>
-        {role==="Custom" && <span className={muted}>Add the skills this role requires to build your custom path.</span>}
-      </label>
-      <label>Target companies · optional<input className={field} name="companies" defaultValue={initial?.companies.join(", ")}/></label>
-      <label>Target date<input name="target" className={field} type="date" required min={today()} defaultValue={initial?.target}/></label>
-      <label>Hours per study day<input name="hours" className={field} type="number" min=".5" max="12" step=".5" required defaultValue={initial?.hours??1}/></label>
-      <label>Study days per week<input name="days" className={field} type="number" min="1" max="7" required defaultValue={initial?.days??5}/></label>
-      {options("format","Learning format",["Mixed","Reading","Video","Hands-on"],initial?.format)}
-      {options("cost","Learning budget",["Free","Paid","Either"],initial?.cost)}
-      <label>Preferred language<input className={field} name="language" required maxLength={100} defaultValue={initial?.language??"English"}/></label>
-      <label className="sm:col-span-2">Career objective<textarea name="objective" className={field} minLength={2} maxLength={500} required defaultValue={initial?.objective}/></label>
-    </div>
-    <label className="block text-sm"><input name="advanced" type="checkbox" defaultChecked={initial?.advanced}/> Schedule optional advanced topics</label>
-    <label className="block text-sm"><input type="checkbox" checked={ai} onChange={()=>setAI(!ai)}/> Use AI for coaching, resource suggestions and practice quizzes</label>
-    <p className={muted}>Optional coaching shares only public resource details, prior quiz prompts, session number, a catalogue role, topic, gap category and preset learning preferences with the configured AI provider. The learning coach and learning resources also send catalogue concept names with your computed practice figures, such as answers correct, estimates and revision dates, when you ask for an AI explanation. Your resume, companies, questions and personal text stay local.</p>
-    <div className="flex flex-wrap gap-3"><Button className={primary} type="submit">Save goal</Button><Button type="button" variant="outline" onClick={cancel}>Cancel</Button></div>
-  </form>;
-}
-
-function Review({data,open,test}:{data:Analysis;test?:(s:Focus)=>void;open?:(s:Selection)=>void}) {
-  const {profile,topics,postings}=data;
-  return <section className={panel+" space-y-4"}>
-    <h2 className="font-semibold text-xl">Skills &amp; evidence</h2>
-    <p className={muted}>Claims are not proof of mastery. Missing means no relevant claim or qualifying practice was found. Company assessments are excluded.</p>
-    <div className="flex flex-wrap gap-2">{Object.entries(profile.skills).map(([n,v])=>
-      <span className="text-sm rounded-lg bg-slate-100 dark:bg-white/5 px-3 py-2" key={n}>{n} · {v.claims.concat(v.sources).join(", ") || "No evidence"} · {v.status}</span>)}</div>
-    {!Object.keys(profile.skills).length && <p>No skills recorded. Add skills by editing this goal.</p>}
-    <div className="grid gap-2 sm:grid-cols-3">{Object.entries(profile.practice).map(([name,v])=>
-      <div key={name} className={muted}>{name} · {v.count} scored · {v.average}% average</div>)}</div>
-    {!Object.keys(profile.practice).length && <p className={muted}>No scored practice yet. You can start with the suggested foundations.</p>}
-    <h3 className="font-semibold">Role requirements</h3>
-    {["Missing","Verify","Improve","Demonstrated","Optional advanced"].map(g=>{
-      const names=topics.filter(t=>t.gap===g).map(t=>t.name);
-      return names.length?<p key={g} className="text-sm"><strong>{g}</strong> · {names.join(", ")}</p>:null;
-    })}
-    {!data.goal.advanced && !!data.optional.length && <p className={muted}>Optional, outside this schedule · {data.optional.join(", ")}</p>}
-    <p className={muted}>{postings?postings+" matching open RecruitO postings with recognized skill tags informed this plan.":"Insufficient local postings for demand weighting. Using the curriculum and your preferences."}</p>
-    <details><summary className="cursor-pointer font-medium">Explore {topics.length} scheduled topics</summary>
-      {topics.map(t=><details key={t.name} className="mt-3 border-l-2 border-indigo-400 pl-3 text-sm space-y-1">
-        <summary className="cursor-pointer">{t.name} · {t.gap} · {t.minutes/60} h</summary>
-        <p>{t.category} · {t.difficulty} · Importance {t.importance}/5 · Priority {t.priority}</p>
-        {open && <Button variant="outline" onClick={()=>open({topic:t.name})}>Topic resources</Button>}{test && <Button variant="outline" onClick={()=>test({topic:t.name})}>Test Your Knowledge</Button>}<p>{t.reason}</p><p>Target · {t.target}</p><p>Prerequisites · {t.prerequisites.join(", ")||"None"}</p>
-        {!!postings && <p>Listed by {t.demand} of {postings} matching posts</p>}
-      </details>)}
-    </details>
-  </section>;
-}
-
-function Schedule({gid,plan,readOnly,update,graded}:{gid:number;plan:Plan;readOnly:boolean;graded:()=>void;update:(id:number,status:string)=>void}) {
-  const {coach,timing,progress,goal}=plan;
-  const entries=plan.topics.flatMap(topic=>topic.tasks.filter(t=>!t.carried).map(task=>({topic,task})));
-  const weekOf=(day:string)=>Math.floor((Date.parse(day)-Date.parse(timing.start))/604800000);
-  const weeks=Array.from(new Set(entries.map(e=>weekOf(e.task.day))));
-  const [focus,test]=useState<Focus>();
-  const [selection,open]=useState<Selection>();
-  const [week,setWeek]=useState(()=>weekOf(entries.find(e=>e.task.status!=="completed")?.task.day??timing.start));
-  const current=entries.filter(e=>weekOf(e.task.day)===week);
-  const carry=plan.topics.flatMap(t=>t.tasks).filter(t=>t.carried).reduce((sum,t)=>sum+t.minutes,0);
-  return <>
-    <section className="rounded-2xl bg-gradient-to-br from-indigo-700 to-violet-800 text-white p-6 space-y-4">
-      <p className="text-xs font-semibold uppercase tracking-widest">Roadmap · Version {plan.version}</p>
-      <Button variant="secondary" onClick={()=>open("saved")}>Saved resources</Button>
-      <h2 className="text-2xl font-bold">{goal.role}</h2><p>{goal.objective}</p>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div><BookOpen size={18}/><strong className="text-xl">{timing.total/60} h</strong><p className="text-sm">Estimated work</p></div>
-        <div><CalendarDays size={18}/><strong>{fmt(timing.finish)}</strong><p className="text-sm">Planned finish</p></div>
-        <div><CheckCircle2 size={18}/><strong>{share(progress.percent,progress.completed)}</strong><p className="text-sm">{progress.completed/60} h completed</p></div>
-      </div>
-      <div className="h-2 rounded-full bg-white/20 overflow-hidden"><div className="bg-emerald-300 h-full" style={{width:progress.percent+"%"}}/></div>
-      <p className="text-sm">Progress measures study time marked complete, not verified mastery. {carry>0 && carry/60+" h carried over."}</p>
-    </section>
-    {timing.shortfall>0 && <div className="rounded-xl border border-amber-400/50 bg-amber-50 p-4 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
-      <strong>At generation, the deadline was short by {timing.shortfall/60} hours.</strong>
-      <p>{timing.remaining/60} h of work and {timing.capacity/60} h available by {fmt(goal.target)}. Aim for {fmt(timing.finish)} or edit the goal to reduce scope.</p>
-    </div>}
-    <section className={panel+" space-y-3"}>
-      <p className={muted}>{coach.ai?"AI coaching":"Curriculum guidance"}{!coach.ai && goal.ai?" · AI unavailable or topic outside catalogue":""}</p>
-      <h2 className="font-semibold text-xl">Focus on {coach.focus}</h2>
-      <p>{coach.advice}</p><p>{coach.relevance}</p>
-      <p><strong>Outcome</strong> · {coach.objective}</p>
-      <p><strong>Exercise</strong> · {coach.exercise}</p>
-      <p><strong>Portfolio</strong> · {coach.project}</p>
-    </section>
-    <section className={panel+" space-y-4"}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold">Weekly plan</h2>
-        {!!weeks.length && <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={()=>setWeek(week-1)} disabled={!weeks.includes(week-1)}>Previous</Button>
-          <select aria-label="Study week" className={field+" max-w-32"} value={week} onChange={e=>setWeek(+e.target.value)}>
-            {weeks.map(w=><option key={w} value={w}>Week {w+1}</option>)}
-          </select>
-          <Button variant="outline" onClick={()=>setWeek(week+1)} disabled={!weeks.includes(week+1)}>Next</Button>
-        </div>}
-      </div>
-      <p className={muted}>{goal.hours} h per day · First {goal.days} days of each seven-day block from {fmt(timing.start)} · {goal.format} · {goal.language} · {goal.cost}</p>
-      {!weeks.length && <p>All planned hours carried over from your previous version.</p>}
-      {Array.from(new Set(current.map(e=>e.task.day))).map(day=>
-        <div key={day}>
-          <h3 className="mb-2 font-semibold">{fmt(day)}</h3>
-          {current.filter(e=>e.task.day===day).map(({topic:t,task:s})=>
-            <article key={s.id} className="mb-3 rounded-xl bg-slate-50 dark:bg-white/5 p-4 grid gap-3 sm:grid-cols-[1fr_10rem]">
-              <div>
-                <p className={muted}>{t.difficulty} · {s.minutes} min · Session {s.step+1}</p>
-                <h4 className="font-semibold">{t.name}</h4>
-                <p className="text-sm my-1">{s.activity}</p>
-                <Button size="sm" variant="outline" onClick={()=>open({topic:t.name,task:s.id})}>Learning resources</Button>
-                <Button size="sm" variant="outline" onClick={()=>test({topic:t.name,task:s.id})}>Test Your Knowledge</Button>
-                <details className={muted}><summary className="cursor-pointer font-medium">Outcome and prerequisites</summary>
-                  <p>{t.description} {t.objective}.</p>
-                  <p>First complete · {t.prerequisites.join(", ")||"No prerequisites"}</p>
-                </details>
-              </div>
-              <select className={field+" self-start"} aria-label={t.name+" session "+(s.step+1)} value={s.status} disabled={readOnly} onChange={e=>update(s.id,e.target.value)}>
-                <option value="pending">Pending</option><option value="in_progress">In progress</option><option value="completed">Completed</option>
-              </select>
-            </article>)}
-        </div>)}
-    </section>
-    <Review data={plan} open={open} test={test}/>
-    {focus && <Knowledge focus={focus} path={`/career/goals/${gid}/plans/${plan.id}`} readOnly={readOnly} graded={graded} close={()=>test(undefined)} revise={attempt=>{open({topic:focus.topic,attempt});test(undefined)}}/>}
-    {selection && <LearningResources path={`/career/goals/${gid}/plans/${plan.id}`} selection={selection} close={()=>open(undefined)}/>}
-  </>;
+/** How the planned finish compares with the target date. */
+function margin(finish:string,target:string) {
+  const n=daysBetween(finish,target);
+  return n===0?"On your target date":n>0?`${count(n,"day")} before your target`:`${count(-n,"day")} after your target`;
 }
 
 export default function CareerRoadmap() {
@@ -269,18 +90,24 @@ export default function CareerRoadmap() {
     });
   }
   function generate() {
-    if(!active || (current && !window.confirm("Create a new version? Previous versions stay read-only. Completed time carries over for matching topics in the same role."))) return;
+    if(!active || (current && !window.confirm("Create a new version of this roadmap? Finished time is kept for topics that stay in the plan. You can still read the old version."))) return;
     void run("Building your schedule and coaching notes",async()=>{
       await api.post(path+"/plans",{revision:active.revision,previous:current?.id});
       await open(active);
     });
   }
+  /** Shows the change at once, then saves it. Only the reply to the latest change is used. */
+  const change=useRef(0), queue=useRef<Promise<unknown>>(Promise.resolve());
   function update(id:number,status:string) {
     if(!plan) return;
-    const url=path+"/plans/"+plan.id;
-    void run("Saving progress",async()=>{
-      await api.patch(url+"/tasks/"+id,{status});
-      setPlan(await api.get<Plan>(url));
+    const url=path+"/plans/"+plan.id, mine=++change.current;
+    const show=(next:Plan)=>setPlan(now=>mine===change.current && now?.id===next.id?next:now);
+    setError("");
+    setPlan({...plan,topics:plan.topics.map(t=>({...t,tasks:t.tasks.map(s=>s.id===id?{...s,status}:s)}))});
+    queue.current=queue.current.then(async()=>{
+      try {await api.patch(url+"/tasks/"+id,{status})}
+      catch(e) {setError("The session was not saved. "+(e instanceof Error?e.message:"Request failed"))}
+      if(mine===change.current) await api.get<Plan>(url).then(show).catch(()=>setError("Your progress could not be refreshed."));
     });
   }
   const section:Tab=active && !active.archived && current?tab:"roadmap";
@@ -288,54 +115,72 @@ export default function CareerRoadmap() {
     // Today's Plan already saved the change. This only refreshes the copy behind My Roadmap.
     if(current) await api.get<Plan>(path+"/plans/"+current.id).then(setPlan).catch(()=>undefined);
   }
-  return <div className="mx-auto max-w-5xl space-y-5 text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
-    {/* The dashboard background is dark in both themes. */}
-    <div className="flex items-center gap-3 text-white"><Route className="text-indigo-400"/><h1 className="text-2xl font-bold">Career Roadmap</h1></div>
-    <p className="text-sm text-slate-300">Plan from your current skills, practise in manageable sessions and track your preparation.</p>
-    {busy && <p role="status" className="sticky top-2 z-10 rounded-xl bg-indigo-700 text-white p-3">{busy}…</p>}
-    {error && <div role="alert" className="p-3 rounded-lg border border-red-400 bg-white dark:bg-slate-900">{error} <Button variant="outline" onClick={()=>run("Refreshing",()=>load(selected))}>Refresh</Button></div>}
-    <fieldset className="min-w-0 space-y-5" disabled={!!busy}>
-      {catalog && profile && form ? <GoalForm initial={form==="edit"?active:undefined} catalog={catalog} detected={profile} save={save} cancel={()=>setForm(undefined)}/> :
+  const old=!!plan && (!!active?.archived || plan.id!==current?.id);
+  return <div className="max-w-5xl space-y-6 text-ink [overflow-wrap:anywhere]">
+    <PageHeader title="Career Roadmap" text="A study plan for the job you want, built from the skills you already have.">
+      {!form && goals.length>0 && <>
+        {goals.length>1 && <select className={cn(control,"max-w-full")} disabled={!!busy} aria-label="Career goal" value={selected??""} onChange={e=>{
+          const next=goals.find(g=>g.id===+e.target.value);
+          if(next) void run("Opening goal",()=>open(next));
+        }}>{goals.map(g=><option key={g.id} value={g.id}>{g.role}, by {long(g.target)}{g.archived?" (archived)":""}</option>)}</select>}
+        <button type="button" className={button.secondary} disabled={!!busy} onClick={()=>setForm("new")}><Plus size={16} aria-hidden/>New goal</button>
+      </>}
+    </PageHeader>
+    {busy && <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-brand px-4 py-2.5 text-sm font-medium text-on-brand shadow-panel">{busy}…</p>}
+    {error && <Notice tone="bad">{error} <button type="button" className="rc-focus rounded font-medium underline underline-offset-4" onClick={()=>run("Refreshing",()=>load(selected))}>Refresh</button></Notice>}
+    {!catalog && !error && <><Placeholder className="h-52"/><Placeholder className="h-96"/></>}
+    <fieldset className="min-w-0 space-y-6" disabled={!!busy}>
+      {catalog && profile && form ? <GoalForm key={form} initial={form==="edit"?active:undefined} catalog={catalog} detected={profile} save={save} cancel={()=>setForm(undefined)}/> :
       catalog && <>
-        <section className={panel+" flex flex-wrap items-center gap-3"}>
-          {goals.length>0 ? <select className={field+" flex-1 basis-44"} aria-label="Career goal" value={selected??""} onChange={e=>{
-            const next=goals.find(g=>g.id===+e.target.value);
-            if(next) void run("Opening goal",()=>open(next));
-          }}>{goals.map(g=><option key={g.id} value={g.id}>{g.role} · {g.target} · #{g.id}{g.archived?" (Archived)":""}</option>)}</select>:
-          <p className="flex-1">Create your first goal with or without a resume.</p>}
-          <Button className={primary} onClick={()=>setForm("new")}><Plus size={16}/>New goal</Button>
-          {active && !active.archived && <>
-            <Button variant="outline" onClick={()=>setForm("edit")}>Edit</Button>
-            <Button variant="outline" onClick={()=>{
-              if(window.confirm("Archive this goal? Its plans will remain available as read-only history."))
-                void run("Archiving",async()=>{await api.post(path+"/archive");await load()});
-            }}>Archive</Button>
-          </>}
-        </section>
+        {!goals.length && <Panel className="px-5 py-12 text-center"><p className="text-lg font-medium">Set your first career goal</p>
+          <p className="mx-auto mb-5 mt-1.5 max-w-[52ch] text-sm text-soft">Choose the job you want and how much time you have. RecruitO compares it with your skills and gives you a week by week plan. You do not need a resume.</p>
+          <button type="button" className={button.primary} onClick={()=>setForm("new")}><Plus size={16} aria-hidden/>New goal</button></Panel>}
         {active && <>
-          <section className={panel+" space-y-3"}>
-            <h2 className="font-semibold text-xl">{active.role}{active.archived?" · Archived":""}</h2>
-            <p>{active.objective}</p>
-            <p className={muted}>Target {fmt(active.target)} · {active.level} · {active.hours} h/day · {active.days} days/week</p>
-            {analysis && current && <p>Goal changed. Your existing plan still uses the previous settings.</p>}
-            <div className="flex gap-3 flex-wrap items-center">
-              {!active.archived && <Button className={primary} onClick={generate}>{current?"Regenerate roadmap":"Generate roadmap"}</Button>}
-              {current && <select className={field+" sm:max-w-xs"} aria-label="Roadmap history" value={plan?.id} onChange={e=>{
+          <Panel aria-labelledby="goal">
+            <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-5 pt-5">
+              <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 id="goal" className="text-xl font-semibold tracking-[-0.015em]">{active.role}</h2>{active.archived && <Tag>Archived</Tag>}</div>
+                <p className="mt-1 text-[15px] text-soft">{active.objective}</p></div>
+              {!active.archived && <div className="flex gap-2">
+                <button type="button" className={button.secondary} onClick={()=>setForm("edit")}><Pencil size={15} aria-hidden/>Edit</button>
+                <button type="button" className={button.secondary} onClick={()=>{
+                  if(window.confirm("Archive this goal? You can still read its plans, but not change them."))
+                    void run("Archiving",async()=>{await api.post(path+"/archive");await load()});
+                }}><Archive size={15} aria-hidden/>Archive</button></div>}
+            </div>
+            {plan && <div className="space-y-2 px-5 pt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-sm"><p className="font-semibold">{share(plan.progress.percent,plan.progress.completed)} of the plan done</p>
+                <p className="text-soft"><span>{inHours(plan.progress.completed)} completed</span><span> of {inHours(plan.topics.reduce((n,t)=>n+t.tasks.reduce((m,s)=>m+s.minutes,0),0))}</span></p></div>
+              <Progress value={plan.progress.percent} label="Plan done"/>
+              <p className="text-xs text-faint">Counts the study time you marked as done. It does not measure how well you know a skill.</p></div>}
+            <dl className="grid gap-x-8 gap-y-4 px-5 py-5 text-sm sm:grid-cols-3">
+              <div><dt className="text-faint">Target date</dt><dd className="mt-1 font-medium">{long(active.target)}</dd></div>
+              {plan && <div><dt className="text-faint">Planned finish</dt><dd className="mt-1 font-medium">{long(plan.timing.finish)}</dd><dd className={cn("mt-0.5 text-xs",plan.timing.finish>plan.goal.target?"text-warn":"text-soft")}>{margin(plan.timing.finish,plan.goal.target)}</dd></div>}
+              <div><dt className="text-faint">Study time</dt><dd className="mt-1 font-medium">{active.hours} h a day, {count(active.days,"day")} a week</dd><dd className="mt-0.5 text-xs text-soft">{active.level}</dd></div>
+            </dl>
+            {current ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-5 py-3 text-sm">
+              <p className="text-soft">Roadmap · Version {plan?.version??current.version}</p>
+              {versions.length>1 && <select className={control} aria-label="Roadmap history" value={plan?.id} onChange={e=>{
                 const id=e.target.value;
                 go("roadmap");
                 void run("Opening version",async()=>setPlan(await api.get<Plan>(path+"/plans/"+id)));
-              }}>{versions.map(v=><option key={v.id} value={v.id}>Version {v.version} · {new Date(v.created).toLocaleString()}</option>)}</select>}
-            </div>
-            {plan && (active.archived || plan.id!==current?.id) && <p>Read-only history</p>}
-          </section>
-          {current && !active.archived && <nav aria-label="Career roadmap sections" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-slate-900">
+              }}>{versions.map(v=><option key={v.id} value={v.id}>Version {v.version}, {parseApiDate(v.created)?.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"})}</option>)}</select>}
+              <div className="flex flex-wrap gap-x-5 gap-y-2 sm:ml-auto"><button type="button" className={button.text} onClick={()=>setLibrary("saved")}>Saved resources</button>
+                {!active.archived && <button type="button" className={button.text} onClick={generate}>Regenerate roadmap</button>}</div>
+            </div> : !active.archived && <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-line px-5 py-4">
+              <button type="button" className={button.primary} onClick={generate}>Generate roadmap</button><p className="text-sm text-soft">Check the skills below first. Edit the goal if something is wrong.</p></div>}
+          </Panel>
+          {analysis && current && !active.archived && <Notice tone="warn">You changed this goal, but the plan still uses the old settings. Choose Regenerate roadmap to update it.</Notice>}
+          {current && !active.archived && <nav aria-label="Career roadmap sections" className="flex gap-5 overflow-x-auto border-b border-line">
             {tabs.map(([id,label])=><button key={id} type="button" aria-current={section===id?"page":undefined} onClick={()=>go(id)}
-              className={"whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium "+(section===id?"bg-indigo-600 text-white":"hover:bg-slate-100 dark:hover:bg-white/10")}>{label}</button>)}
+              className={cn("rc-focus -mb-px min-h-11 shrink-0 whitespace-nowrap rounded-t border-b-2 px-0.5 text-sm font-medium transition-colors",section===id?"border-brand text-ink":"border-transparent text-soft hover:text-ink")}>{label}</button>)}
           </nav>}
           {section==="roadmap" && <>
-            {analysis && <Review data={analysis}/>}
-            {current && plan?.id===current.id && !active.archived && <RoadmapChanges path={path} version={`${current.id}-${active.revision}-${plan.progress.completed}-${quizzes}`} applied={()=>void run("Opening your updated roadmap",()=>open(active))}/>}
-            {plan && <Schedule gid={active.id} key={plan.id} plan={plan} readOnly={active.archived || plan.id!==current?.id} update={update} graded={()=>setQuizzes(n=>n+1)}/>}
+            {old && <Notice><strong className="font-semibold">Read-only history</strong><p className="mt-1">{active.archived?"This goal is archived, so its plan cannot be changed.":"This is an earlier version. Choose the newest version to record progress."}</p></Notice>}
+            {analysis && <Skills data={analysis}/>}
+            {plan && <Schedule gid={active.id} key={plan.id} plan={plan} readOnly={old} update={update} graded={()=>setQuizzes(n=>n+1)}>
+              {!old && <RoadmapChanges path={path} version={`${plan.id}-${active.revision}-${plan.progress.completed}-${quizzes}`} applied={()=>void run("Opening your updated roadmap",()=>open(active))}/>}
+            </Schedule>}
+            {current && !active.archived && plan?.topics.some(t=>t.name==="Portfolio project") && <p className="text-sm text-soft">Your plan includes a portfolio project. <Link className="rc-focus rounded font-medium text-brand-ink underline underline-offset-4" to={"/dashboard/projects?goal="+active.id}>Choose or continue it in Projects</Link></p>}
           </>}
           {current && section==="overview" && <LearningOverview key={path} path={path} ai={active.ai} go={go} resources={setLibrary}/>}
           {current && section==="today" && <TodayPlan key={path} path={path} go={go} resources={setLibrary} changed={()=>void refreshPlan()}/>}
